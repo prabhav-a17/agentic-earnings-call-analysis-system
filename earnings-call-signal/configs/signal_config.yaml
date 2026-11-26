@@ -1,0 +1,34 @@
+signal:
+  model_version: local-rules-v0
+  weights:
+    linguistic_evasiveness: 0.25
+    hedging: 0.20
+    unanswered_questions: 0.20
+    contradiction: 0.20
+    acoustic_deviation: 0.15
+  thresholds:
+    positive: -0.5
+    negative: 0.5
+baseline:
+  minimum_observations: 3
+  max_silence_fraction_delta: 0.20
+processing:
+  max_retries: 3
+review:
+  minimum_confidence: 0.60
+audio:
+  target_sample_rate: 16000
+  minimum_duration_seconds: 1.0
+  maximum_silence_fraction: 0.80
+providers:
+  transcript: local_file
+  audio: local_file
+  market_data: mock
+  earnings_calendar: mock
+models:
+  transcription: mock
+  diarization: transcript_labels
+  linguistic: local_rules
+paths:
+  data_root: data
+  database_url: sqlite:///data/processed/earnings_signal.db

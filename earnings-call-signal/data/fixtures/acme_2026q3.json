@@ -1,0 +1,10 @@
+{
+  "call_id": "acme-2026q3",
+  "format": "timestamped_json",
+  "segments": [
+    {"id": "seg-001", "call_id": "acme-2026q3", "speaker_id": "speaker-ceo", "speaker_name": "Jordan Lee", "speaker_role": "management", "segment_type": "prepared_remarks", "start_time": 0.0, "end_time": 4.0, "text": "Demand was steady across our customer base this quarter.", "source": "synthetic_fixture", "confidence": 1.0},
+    {"id": "seg-002", "call_id": "acme-2026q3", "speaker_id": "speaker-operator", "speaker_name": "Operator", "speaker_role": "operator", "segment_type": "operator", "start_time": 4.0, "end_time": 5.0, "text": "We will now begin the question and answer session.", "source": "synthetic_fixture", "confidence": 1.0},
+    {"id": "seg-003", "call_id": "acme-2026q3", "speaker_id": "speaker-analyst", "speaker_name": "Sam Rivera", "speaker_role": "analyst", "segment_type": "analyst_question", "start_time": 5.0, "end_time": 8.0, "text": "Can you quantify the change in customer orders?", "source": "synthetic_fixture", "confidence": 1.0},
+    {"id": "seg-004", "call_id": "acme-2026q3", "speaker_id": "speaker-ceo", "speaker_name": "Jordan Lee", "speaker_role": "management", "segment_type": "management_answer", "start_time": 8.0, "end_time": 12.0, "text": "Orders varied by region, and we are evaluating the full quarter trend.", "source": "synthetic_fixture", "confidence": 1.0}
+  ]
+}

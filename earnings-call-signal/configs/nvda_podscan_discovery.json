@@ -1,0 +1,30 @@
+{
+  "status": "rss_audio_archive_imported",
+  "checked_on": "2026-11-26",
+  "podcast_page": "https://podscan.fm/podcasts/nvidia-corp-earnings-call-podcast-nvda",
+  "public_feed_link": "https://casti.fyi/rss/b36592e77a525c0f109d1bc9.xml",
+  "feed_fetch_result": "Public RSS fetched successfully by curl on 2026-11-26; Python urllib had returned HTTP 403 earlier",
+  "feed_sha256": "2a200f77458a0ddbada16d5171f74457c6b17ef4ac62f377d71a34fae74a4d19",
+  "older_audio_entries_imported": 29,
+  "distinct_fiscal_quarters": 28,
+  "downloaded_bytes": 940324858,
+  "duplicate_quarters": 1,
+  "fiscal_date_anomalies": 1,
+  "rss_length_mismatches": 1,
+  "transcript_pdf_quarters_imported": ["FY2027Q2", "FY2027Q1", "FY2026Q4"],
+  "visible_episodes": [
+    {
+      "fiscal_quarter": "FY2027Q2",
+      "episode_page": "https://podscan.fm/podcasts/nvidia-corp-earnings-call-podcast-nvda/episodes/nvidia-corp-nvda-q2-2027-earnings-call",
+      "listed_date": "2026-08-26",
+      "transcript_status": "processing_on_public_page"
+    },
+    {
+      "fiscal_quarter": "FY2027Q1",
+      "episode_page": "https://podscan.fm/podcasts/nvidia-corp-earnings-call-podcast-nvda/episodes/nvidia-corp-nvda-q1-2027-earnings-call",
+      "listed_date": "2026-05-20",
+      "transcript_status": "not_publicly_available_on_listing"
+    }
+  ],
+  "usage_note": "Audio files are locally imported with hashes and source URLs. Only three recent quarters have separate NVIDIA-hosted PDFs and linguistic features. The other audio entries are not yet feature observations. Retrospective baselines require explicit warning flags."
+}

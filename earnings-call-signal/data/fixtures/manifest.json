@@ -1,0 +1,33 @@
+{
+  "company": {
+    "id": "acme",
+    "ticker": "ACME",
+    "name": "Acme Research Co. (fictional)"
+  },
+  "call": {
+    "id": "acme-2026q3",
+    "company_id": "acme",
+    "fiscal_quarter": "2026Q3",
+    "call_date": "2026-10-29T13:00:00Z"
+  },
+  "transcript": {
+    "path": "data/fixtures/acme_2026q3.json",
+    "provider_name": "local_file",
+    "file_type": "application/json",
+    "source_url": null,
+    "licensing_notes": "Synthetic fixture written for this repository; no third-party transcript rights.",
+    "quality_status": "synthetic",
+    "content_hash": "sha256:7f38758e35d77411e0093ed98b9f3a2343f2c96c4da5282a8e75cc97d510acc4",
+    "collected_at": "2026-11-26T20:28:18.493695+00:00"
+  },
+  "audio": {
+    "path": "data/fixtures/acme_2026q3.wav",
+    "provider_name": "local_file",
+    "file_type": "audio/wav",
+    "source_url": null,
+    "licensing_notes": "Synthetic tone fixture written for this repository; not a recording of speech.",
+    "quality_status": "synthetic_non_speech",
+    "content_hash": "sha256:5a2d63592711e0ebdc7810142cf683d27514b35252d408452c8128dde0447081",
+    "collected_at": "2026-11-26T20:28:18.493695+00:00"
+  }
+}

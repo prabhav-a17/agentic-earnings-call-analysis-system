@@ -1,0 +1,2 @@
+# Local runtime, tests, and optional Whisper adapter; model weights are downloaded separately.
+-e .[test,transcription]

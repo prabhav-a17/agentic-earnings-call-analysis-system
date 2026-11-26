@@ -1,0 +1,23 @@
+{
+  "notes": "NVIDIA-hosted FactSet corrected transcripts paired by fiscal quarter with Podscan RSS call audio. PDFs are retained locally and are not redistributed.",
+  "transcripts": [
+    {
+      "call_id": "nvda-fy2027q2-20260826",
+      "fiscal_quarter": "FY2027Q2",
+      "path": "data/raw/podscan/transcripts/FY2027Q2.pdf",
+      "source_url": "https://s201.q4cdn.com/141608511/files/content_files/TRANSCRIPT_-NVIDIA-Corp-NVDA-US-Q2-2027-Earnings-Call-26-August-2026-5_00-PM-ET.pdf"
+    },
+    {
+      "call_id": "nvda-fy2027q1-20260520",
+      "fiscal_quarter": "FY2027Q1",
+      "path": "data/raw/podscan/transcripts/FY2027Q1.pdf",
+      "source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2027/q1/NVDA-Q1-2027-Earnings-Call-20-May-2026-5_00-PM-ET.pdf"
+    },
+    {
+      "call_id": "nvda-fy2026q4-20260225",
+      "fiscal_quarter": "FY2026Q4",
+      "path": "data/raw/podscan/transcripts/FY2026Q4.pdf",
+      "source_url": "https://s201.q4cdn.com/141608511/files/doc_financials/2026/q4/NVDA-Q4-2026-Earnings-Call-25-February-2026-5_00-PM-ET.pdf"
+    }
+  ]
+}

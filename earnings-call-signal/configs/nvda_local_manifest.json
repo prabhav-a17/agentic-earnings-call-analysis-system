@@ -1,0 +1,33 @@
+{
+  "company": {
+    "id": "nvda",
+    "ticker": "NVDA",
+    "name": "NVIDIA Corporation"
+  },
+  "call": {
+    "id": "nvda-fy2027q3-20261117",
+    "company_id": "nvda",
+    "fiscal_quarter": "FY2027Q3",
+    "call_date": "2026-11-17T22:00:00Z"
+  },
+  "transcript": {
+    "path": "data/raw/NVDA-3Q27-Earnings-Transcript.pdf",
+    "provider_name": "user_supplied_local_pdf",
+    "file_type": "application/pdf",
+    "source_url": "https://s201.q4cdn.com/141608511/files/content_files/NVDA-3Q27-Earnings-Transcript.pdf",
+    "licensing_notes": "Supplied Bloomberg transcript states reproduction and redistribution are prohibited; NVIDIA call text also states reproduction or transcription requires prior written consent. Keep local and do not commit or redistribute.",
+    "quality_status": "pdf_text_extraction_pending_review",
+    "content_hash": "sha256:d17775053bbe08d5d03acbc56ffb9d4212d60fd9080d821c1f9e75a28c2413e3",
+    "collected_at": "2026-11-26T20:34:13.023282+00:00"
+  },
+  "audio": {
+    "path": "../f9f4859dc02d34ab63538533a961554c25183aa9e72ece8c9d966ee32b3c4c74.mp3",
+    "provider_name": "user_supplied_podscan_export",
+    "file_type": "audio/mpeg",
+    "source_url": null,
+    "licensing_notes": "User supplied MP3 described as downloaded from Podscan. Episode URL and redistribution rights were not supplied. Keep local and do not commit or redistribute.",
+    "quality_status": "call_alignment_unverified",
+    "content_hash": "sha256:056eb6d1233f16e74ae7bb6a64da149b2cf45d9b44c4a029a589ad85a3ed8888",
+    "collected_at": "2026-11-26T20:45:45.361831+00:00"
+  }
+}
