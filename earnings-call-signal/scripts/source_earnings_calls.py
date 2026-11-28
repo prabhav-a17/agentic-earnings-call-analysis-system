@@ -63,10 +63,13 @@ def main() -> None:
     for ticker, company in args.targets:
         print(f"[{ticker}] searching ({'LLM ' + llm.model_version if llm else 'rules'})", flush=True)
         try:
-            result = search_company(company, ticker, fetcher, base / ".work", args.max_calls, llm)
+            result = search_company(company, ticker, fetcher, base / ".work", args.max_calls, llm, args.dry_run)
         except Exception as exc:
             companies.append({"ticker": ticker, "company": company, "error": str(exc)[:500]})
             continue
+        print(f"[{ticker}] {result['status']}: {result['tool_calls']} tool calls, {result['feeds_read']} feeds read, "
+              f"{len(result['accepted_feeds'])} accepted, {len(result['rejected_feeds'])} rejected, "
+              f"{len(result['skipped_unread_feeds'])} skipped unread", flush=True)
         raw_feeds = result.pop("_raw_feeds")
         if not args.dry_run:
             for row in result["accepted_feeds"]:

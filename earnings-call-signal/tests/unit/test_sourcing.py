@@ -80,8 +80,10 @@ class ScriptedLLM:
 
     def __init__(self, calls):
         self.calls = calls
+        self.system = None
 
     def run_tools(self, system, goal, tools, execute, max_turns=12):
+        self.system = system
         assert "Coca-Cola" in system and {tool["name"] for tool in tools} == {
             "search_podcasts", "read_feed", "accept_feed", "finish"}
         for name, payload in self.calls:
@@ -117,7 +119,9 @@ def test_rule_search_retries_with_ticker_and_logs_every_step(tmp_path):
     reasons = {row["feed_url"]: row["reason"] for row in result["rejected_feeds"]}
     assert "beta finch" in reasons[SUMMARY_URL]
     assert WRONG_URL not in reasons
-    assert WRONG_URL in {row["feed_url"] for row in result["feeds_found"]}
+    assert result["skipped_unread_feeds"] == [
+        {"feed_url": WRONG_URL, "title": "PepsiCo Inc Earnings Call Podcast ($PEP)", "status": "skipped_unread"}]
+    assert result["llm_notes"] is None
     assert all(step["result"] for step in result["steps"])
     assert "http://insecure.example.com/rss" not in {row["feed_url"] for row in result["feeds_found"]}
     assert list(tmp_path.iterdir()) == []
@@ -198,3 +202,67 @@ def test_curl_failure_is_reported_briefly(tmp_path):
     result = search_company("Coca-Cola", "KO", FailingFeed(), tmp_path, max_calls=2)
     reasons = {row["feed_url"]: row["reason"] for row in result["rejected_feeds"]}
     assert reasons[GENUINE_URL] == "download failed (curl exit 56)"
+
+
+def network_failure(failing_url):
+    class Offline(FakeFetcher):
+        def download(self, url, path, maximum_bytes):
+            if url.startswith(failing_url):
+                self.urls.append(url)
+                raise subprocess.CalledProcessError(6, ["curl"])
+            super().download(url, path, maximum_bytes)
+
+    return Offline()
+
+
+def test_dns_failure_stops_rule_search_immediately(tmp_path):
+    fetcher = network_failure("https://itunes.apple.com/search")
+    result = search_company("Coca-Cola", "KO", fetcher, tmp_path, max_calls=2)
+    assert result["status"] == "network_unreachable"
+    assert result["tool_calls"] == 1 and len(fetcher.urls) == 1
+    assert result["steps"][0]["result"] == "error: network_unreachable (curl exit 6)"
+    assert result["accepted_feeds"] == [] and result["selected_episodes"] == []
+
+
+def test_dns_failure_ends_llm_loop_without_more_tool_calls(tmp_path):
+    llm = ScriptedLLM([
+        ("search_podcasts", {"query": "KO earnings call"}),
+        ("read_feed", {"url": GENUINE_URL}),
+        ("search_podcasts", {"query": "Coca-Cola conference call"}),
+        ("finish", {"notes": "done", "rejected": []}),
+    ])
+    result = search_company("Coca-Cola", "KO", network_failure(GENUINE_URL), tmp_path, max_calls=2, llm=llm)
+    assert result["status"] == "network_unreachable"
+    assert result["decided_by"] == "llm:fake-llm"
+    assert result["tool_calls"] == 2 and [step["tool"] for step in result["steps"]] == ["search_podcasts", "read_feed"]
+    assert result["rejected_feeds"][0]["reason"] == "network_unreachable (curl exit 6)"
+
+
+def test_counts_come_from_code_and_unread_feeds_are_skipped_not_rejected(tmp_path):
+    llm = ScriptedLLM([
+        ("search_podcasts", {"query": "Coca-Cola earnings call"}),
+        ("search_podcasts", {"query": "KO earnings call"}),
+        ("read_feed", {"url": SUMMARY_URL}),
+        ("read_feed", {"url": GENUINE_URL}),
+        ("accept_feed", {"url": GENUINE_URL, "reasoning": "replays", "episodes": [
+            {"url": "https://casti.fyi/audio/ko/q3.mp3", "fiscal_quarter": "FY2026Q3", "reason": "newest"}]}),
+        ("finish", {"notes": "Used 3 tool calls and downloaded 1 episode.", "rejected": [
+            {"url": SUMMARY_URL, "reason": "AI summary show"},
+            {"url": WRONG_URL, "reason": "PepsiCo, wrong company"}]}),
+    ])
+    result = search_company("Coca-Cola", "KO", FakeFetcher(), tmp_path, max_calls=2, llm=llm, dry_run=True)
+    assert "nothing will be downloaded" in llm.system
+    assert result["tool_calls"] == 6
+    assert result["tool_call_counts"] == {"search_podcasts": 2, "read_feed": 2, "accept_feed": 1, "finish": 1}
+    assert result["feeds_read"] == 2
+    assert result["llm_notes"] == "Used 3 tool calls and downloaded 1 episode."
+    assert [(row["feed_url"], row["reason"]) for row in result["rejected_feeds"]] == [(SUMMARY_URL, "AI summary show")]
+    assert result["skipped_unread_feeds"] == [{"feed_url": WRONG_URL, "title": "PepsiCo Inc Earnings Call Podcast ($PEP)",
+                                               "status": "skipped_unread", "unverified_note": "PepsiCo, wrong company"}]
+
+
+def test_download_mode_prompt_says_code_downloads_later(tmp_path):
+    llm = ScriptedLLM([("finish", {"notes": "", "rejected": []})])
+    search_company("Coca-Cola", "KO", FakeFetcher(), tmp_path, max_calls=2, llm=llm)
+    assert "Code downloads and checks the accepted episodes" in llm.system
+    assert "nothing will be downloaded" not in llm.system
