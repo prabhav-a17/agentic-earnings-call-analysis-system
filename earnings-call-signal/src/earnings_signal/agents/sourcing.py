@@ -1,6 +1,5 @@
 """Sourcing agent: find, judge, select, download, and quality-check public earnings-call replay feeds."""
 
-from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import html
@@ -14,6 +13,7 @@ from urllib.parse import quote_plus, urlparse
 from sqlalchemy.orm import Session, sessionmaker
 
 from earnings_signal.agents.podscan_import import download_capped, parse_safe_xml
+from earnings_signal.agents.tool_session import ToolSession
 from earnings_signal.audio.pipeline import process_registered_audio
 from earnings_signal.models import AgentRun, AudioFile, Company, DataSource, EarningsCall
 from earnings_signal.models.ids import stable_id
@@ -265,45 +265,33 @@ def validate_selection(card: dict, selections: list, max_calls: int) -> tuple[li
     return accepted, rejected
 
 
-class FeedSearch:
+class FeedSearch(ToolSession):
     def __init__(self, company: str, ticker: str, fetcher, work_dir: Path, max_calls: int):
+        super().__init__(MAX_TOOL_CALLS)
         self.company, self.ticker, self.fetcher, self.work_dir = company, ticker, fetcher, work_dir
         self.max_calls = max_calls
-        self.calls = 0
-        self.steps, self.accepted, self.rejected = [], [], []
+        self.accepted, self.rejected = [], []
         self.found, self.cards, self.checks, self.raw, self.read_errors = {}, {}, {}, {}, {}
         self.attempted, self.skipped = set(), []
         self.notes = ""
-        self.finished = False
-        self.status = "completed"
 
-    def execute(self, name: str, payload: dict) -> tuple[dict, bool]:
-        if self.status == "network_unreachable":
-            return {"error": "network_unreachable; no further tools will run"}, True
-        if self.calls >= MAX_TOOL_CALLS:
-            return {"error": "tool-call budget exhausted"}, True
-        self.calls += 1
-        handler = {"search_podcasts": self._search, "read_feed": self._read,
-                   "accept_feed": self._accept, "finish": self._finish}.get(name)
-        try:
-            if handler is None:
-                raise ValueError(f"unknown tool {name}")
-            result, summary = handler(payload)
-        except Exception as exc:
-            curl_code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else None
-            if curl_code in NETWORK_EXIT_CODES:
-                self.status = "network_unreachable"
-                message = f"network_unreachable (curl exit {curl_code})"
-            elif curl_code is not None:
-                message = f"download failed (curl exit {curl_code})"
-            else:
-                message = str(exc)[:300]
-            url = str(payload.get("url", ""))
-            if name == "read_feed" and url in self.attempted and url not in self.cards:
-                self.read_errors[url] = message
-            result, summary = {"error": message}, f"error: {message}"
-        self.steps.append({"step": self.calls, "tool": name, "input": payload, "result": summary})
-        return result, self.finished or self.status != "completed" or self.calls >= MAX_TOOL_CALLS
+    def handlers(self):
+        return {"search_podcasts": self._search, "read_feed": self._read,
+                "accept_feed": self._accept, "finish": self._finish}
+
+    def describe_error(self, name, payload, exc):
+        curl_code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else None
+        if curl_code in NETWORK_EXIT_CODES:
+            self.status = "network_unreachable"
+            message = f"network_unreachable (curl exit {curl_code})"
+        elif curl_code is not None:
+            message = f"download failed (curl exit {curl_code})"
+        else:
+            message = str(exc)[:300]
+        url = str(payload.get("url", ""))
+        if name == "read_feed" and url in self.attempted and url not in self.cards:
+            self.read_errors[url] = message
+        return message
 
     def _search(self, payload):
         result = search_podcasts(self.fetcher, str(payload.get("query", "")), self.work_dir)
@@ -420,7 +408,7 @@ def search_company(company: str, ticker: str, fetcher, work_dir: Path, max_calls
         shortfall = f"{len(episodes)} usable episodes found; {max_calls} requested"
     return {"ticker": ticker, "company": company, "status": search.status, "decided_by": decided_by,
             "llm_error": llm_error, "tool_calls": search.calls,
-            "tool_call_counts": dict(Counter(step["tool"] for step in search.steps)),
+            "tool_call_counts": search.tool_counts(),
             "feeds_read": len(search.attempted), "steps": search.steps, "abandoned_llm_steps": abandoned,
             "feeds_found": list(search.found.values()),
             "accepted_feeds": search.accepted, "rejected_feeds": search.rejected,
