@@ -39,6 +39,8 @@ def main() -> None:
     parser.add_argument("--ticker", action="append", default=[], help="Label the newest transcribed call (repeatable)")
     parser.add_argument("--min-seconds", type=float, default=8.0, help="Shortest executive interval to keep")
     parser.add_argument("--trim-seconds", type=float, default=1.0, help="Trimmed from both ends of each interval")
+    parser.add_argument("--edge-segments", type=int, default=1,
+                        help="Whisper segments dropped at each end of an executive run (they often straddle speakers)")
     parser.add_argument("--dry-run", action="store_true", help="Print results; write no files or AgentRuns")
     args = parser.parse_args()
     if not args.call_id and not args.ticker:
@@ -57,7 +59,8 @@ def main() -> None:
     for call_id in calls:
         print(f"[{call_id}] labeling ({'LLM ' + llm.model_version if llm else 'rules'})", flush=True)
         result = run_labeling(sessions, call_id, processed, ROOT / "data/raw/sourcing/feeds", llm, run_token,
-                              args.min_seconds, args.trim_seconds, record=not args.dry_run)
+                              args.min_seconds, args.trim_seconds, record=not args.dry_run,
+                              edge_segments=args.edge_segments)
         roles = {}
         for row in result["segments"]:
             roles[row["role"]] = roles.get(row["role"], 0) + 1

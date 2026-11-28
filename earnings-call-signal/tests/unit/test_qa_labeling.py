@@ -108,12 +108,21 @@ def test_intervals_trim_drop_handoffs_and_exclude_ir():
                 (30, "Margins should expand.", "executive", "John Park", 0.5),
                 (35, "Past the end of the audio.", "executive", "John Park", 0.5),
             ])]
-    intervals = build_intervals(rows, people, duration=38)
+    intervals = build_intervals(rows, people, duration=38, edge_segments=0)
     assert [(row["start_time"], row["end_time"], row["speaker_code"], row["confidence"]) for row in intervals] == [
         (1.0, 9.0, "voice_1", 0.4), (16.0, 24.0, "voice_2", 0.5)]
     assert intervals[0]["first_line"] == "We expect pricing to stay firm."
     assert intervals[0]["review_status"] == "unverified"
-    assert build_intervals(rows, people, duration=38, min_seconds=9) == []
+    assert build_intervals(rows, people, duration=38, min_seconds=9, edge_segments=0) == []
+
+
+def test_edge_segments_that_may_straddle_speakers_are_dropped_by_default():
+    rows = [{"index": index, "segment_id": f"s{index}", "start_time": index * 5.0, "end_time": index * 5.0 + 5,
+             "text": f"answer part {index}", "role": "executive", "speaker": "Maria Gomez", "confidence": 0.5,
+             "method": "rules"} for index in range(5)]
+    intervals = build_intervals(rows, [], duration=100)
+    assert [(row["start_time"], row["end_time"], row["first_line"], row["last_line"]) for row in intervals] == [
+        (6.0, 19.0, "answer part 1", "answer part 3")]
 
 
 class ScriptedLLM:

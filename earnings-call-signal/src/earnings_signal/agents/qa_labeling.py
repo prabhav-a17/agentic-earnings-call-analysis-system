@@ -432,7 +432,7 @@ def label_call(segments, description: str, company: str, ticker: str, llm=None) 
 
 
 def build_intervals(rows: list[dict], people: list[dict], duration: float, min_seconds: float = 8.0,
-                    trim: float = 1.0, max_gap: float = 1.5) -> list[dict]:
+                    trim: float = 1.0, max_gap: float = 1.5, edge_segments: int = 1) -> list[dict]:
     excluded = {person["name"] for person in people if person["role"] == "investor_relations"}
     runs, current = [], []
     for row in rows:
@@ -449,6 +449,9 @@ def build_intervals(rows: list[dict], people: list[dict], duration: float, min_s
         runs.append(current)
     codes, intervals = {}, []
     for run in runs:
+        run = run[edge_segments:len(run) - edge_segments] if edge_segments else run
+        if not run:
+            continue
         start, end = run[0]["start_time"] + trim, run[-1]["end_time"] - trim
         if end - start < min_seconds:
             continue
@@ -522,19 +525,21 @@ def load_call(sessions, call_id: str, processed_dir: Path, feeds_dir: Path) -> d
 
 def run_labeling(sessions, call_id: str, processed_dir: Path, feeds_dir: Path, llm=None,
                  run_token: str | None = None, min_seconds: float = 8.0, trim: float = 1.0,
-                 record: bool = True) -> dict:
+                 record: bool = True, edge_segments: int = 1) -> dict:
     inputs = load_call(sessions, call_id, processed_dir, feeds_dir)
     started = datetime.now(timezone.utc)
     run_token = run_token or started.strftime("%Y%m%dT%H%M%SZ")
     result = label_call(inputs["transcript"].segments, inputs["description"], inputs["company"],
                         inputs["ticker"], llm)
     result["intervals"] = (build_intervals(result["segments"], result["participants"], inputs["duration"],
-                                           min_seconds, trim) if result["status"] == "completed" else [])
+                                           min_seconds, trim, edge_segments=edge_segments)
+                          if result["status"] == "completed" else [])
     result.update({"call_id": call_id, "company": inputs["company"], "ticker": inputs["ticker"],
                    "audio_path": inputs["audio_path"], "duration_seconds": inputs["duration"],
                    "transcript_path": str(inputs["transcript_path"]), "feed_snapshot": inputs["feed_snapshot"],
                    "label_status": "unverified", "labeled_at": started.isoformat(),
-                   "settings": {"min_seconds": min_seconds, "trim_seconds": trim, "tool_call_budget": MAX_TOOL_CALLS}})
+                   "settings": {"min_seconds": min_seconds, "trim_seconds": trim, "edge_segments": edge_segments,
+                                "tool_call_budget": MAX_TOOL_CALLS}})
     if record:
         inputs_refs = [str(inputs["transcript_path"])] + ([inputs["feed_snapshot"]] if inputs["feed_snapshot"] else [])
         output = str(processed_dir / f"{call_id}_qa_labels_v1.json")

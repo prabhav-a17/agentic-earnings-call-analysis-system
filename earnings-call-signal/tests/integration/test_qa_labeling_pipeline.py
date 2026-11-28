@@ -40,7 +40,7 @@ def setup(tmp_path):
 
 def test_labels_call_from_snapshot_description_and_records_agent_runs(tmp_path):
     sessions, processed, feeds = setup(tmp_path)
-    result = run_labeling(sessions, "exm-fy2026q3-20261020", processed, feeds, run_token="t1")
+    result = run_labeling(sessions, "exm-fy2026q3-20261020", processed, feeds, run_token="t1", edge_segments=0)
     assert result["qa_start"]["method"] == "chapter_marker"
     assert result["feed_snapshot"].endswith("exm_abc123.xml")
     assert result["label_status"] == "unverified" and result["audio_path"].endswith("call.wav")
