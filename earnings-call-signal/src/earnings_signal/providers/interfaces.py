@@ -1,6 +1,7 @@
 """Provider boundaries. Providers return bytes and metadata; ingestion owns persistence."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -27,3 +28,12 @@ class EarningsCalendarProvider(ABC):
     @abstractmethod
     def call_date(self, ticker: str, fiscal_quarter: str) -> date | None:
         """Return a call date, or None when unavailable."""
+
+
+class LLMProvider(ABC):
+    model_version: str
+
+    @abstractmethod
+    def run_tools(self, system: str, goal: str, tools: list[dict],
+                  execute: Callable[[str, dict], tuple[dict, bool]], max_turns: int = 12) -> None:
+        """Let the model call tools until it stops or execute reports that the task is done."""

@@ -63,6 +63,8 @@ class ModelSettings(BaseModel):
     transcription: str = "mock"
     diarization: str = "transcript_labels"
     linguistic: str = "local_rules"
+    llm: str = "anthropic"
+    llm_model: str = "claude-haiku-5-5"
 
 
 class PathSettings(BaseModel):
