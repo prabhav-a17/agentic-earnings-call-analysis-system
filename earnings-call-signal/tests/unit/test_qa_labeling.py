@@ -84,10 +84,13 @@ def test_follow_up_question_inside_answer_is_excluded_and_unlisted_names_kept():
              (210, "Yeah, Sam, this is Brian. Demand is strong in every region we serve."),
              (215, "Okay, thanks. And then one follow up on pricing for next year"),
              (220, "in the southern region specifically"),
-             (225, "Sure. Pricing will be stable and we expect modest increases next year.")]
+             (225, "Sure. Pricing will be stable and we expect modest increases next year."),
+             (230, "Great. And then just another question I had on the equity plan"),
+             (235, "and any thoughts around alternative instruments"),
+             (240, "Yeah, we are comfortable with the plan as announced this morning.")]
     labels = rule_labels(segments(lines), 0, [])
-    assert [labels[index]["role"] for index in range(6)] == [
-        "operator", "analyst", "executive", "mixed", "mixed", "executive"]
+    assert [labels[index]["role"] for index in range(9)] == [
+        "operator", "analyst", "executive", "mixed", "mixed", "executive", "mixed", "mixed", "executive"]
     assert labels[2]["speaker"] == "Brian (unlisted)" and labels[5]["speaker"] == "Brian (unlisted)"
 
 

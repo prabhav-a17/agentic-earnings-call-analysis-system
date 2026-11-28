@@ -36,7 +36,9 @@ _HANDOFF = re.compile(
 _SELF_INTRO = re.compile(r"\b(?:[Tt]his is|[Ii]t's|[Ii]t is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)|\b([A-Z][a-z]+)\s+here\b")
 _FOLLOW_UP = re.compile(
     r"\?|follow[- ]up|i'll leave it there|thanks,? guys|appreciate (it|that|the)|(that's|really|very) helpful|"
-    r"helpful (color|context)|^(okay|ok|great),? thank", re.IGNORECASE)
+    r"helpful (color|context)|^(okay|ok|great),? thank|(another|one more|next|last) question|clarification|"
+    r"any thoughts|i'd be curious|i was wondering|how (should|do|can|would) (we|you) think|"
+    r"(can|could) you (talk|give|comment|help|speak|walk|provide|elaborate)", re.IGNORECASE)
 _ANSWER_OPENER = re.compile(r"^\W*(yeah|yes|sure|so|look|well|great|thank you|thanks|hey|hi)\b", re.IGNORECASE)
 _ANALYST_TITLE = re.compile(r"analyst|research|equity", re.IGNORECASE)
 _IR_TITLE = re.compile(r"investor relations|\bIR\b", re.IGNORECASE)
@@ -227,7 +229,7 @@ def _label_turn(segments, turn: list[int], company: list[dict], labels: dict, an
             name = resolve_executive(match.group(1) or match.group(2), company)
             if name != UNIDENTIFIED:
                 introduced = name
-        if position > 0 and _FOLLOW_UP.search(text) and not introduced:
+        if _FOLLOW_UP.search(text) and not introduced:
             labels[index] = {"role": "mixed", "speaker": None, "confidence": 0.2,
                              "evidence": "possible analyst follow-up inside the answer"}
             follow_up = True
