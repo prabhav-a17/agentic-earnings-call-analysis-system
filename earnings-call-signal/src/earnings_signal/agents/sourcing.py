@@ -418,7 +418,7 @@ def search_company(company: str, ticker: str, fetcher, work_dir: Path, max_calls
             "_raw_feeds": {row["feed_url"]: search.raw[row["feed_url"]] for row in search.accepted}}
 
 
-def _record_run(sessions, call_id, agent_name, model_version, run_token, attempt, status, started,
+def record_run(sessions, call_id, agent_name, model_version, run_token, attempt, status, started,
                 input_refs, output_refs=(), confidence=None, error=None) -> None:
     with sessions.begin() as db:
         run_id = stable_id("agent_run", agent_name, call_id, run_token, str(attempt))
@@ -436,12 +436,12 @@ def run_step(sessions, call_id, agent_name, model_version, run_token, max_retrie
         try:
             value, output_refs, confidence = action()
         except Exception as exc:
-            _record_run(sessions, call_id, agent_name, model_version, run_token, attempt, "failed",
+            record_run(sessions, call_id, agent_name, model_version, run_token, attempt, "failed",
                         started, input_refs, error=str(exc))
             if attempt > max_retries:
                 raise
             continue
-        _record_run(sessions, call_id, agent_name, model_version, run_token, attempt, "completed",
+        record_run(sessions, call_id, agent_name, model_version, run_token, attempt, "completed",
                     started, input_refs, output_refs, confidence)
         return value
 
@@ -509,7 +509,7 @@ def import_company(sessions: sessionmaker[Session], result: dict, raw_dir: Path,
             _ensure_call(sessions, ticker, result["company"], call_id, episode)
             feed = next(row for row in result["accepted_feeds"] if row["feed_url"] == episode["feed_url"])
             started = datetime.now(timezone.utc)
-            _record_run(sessions, call_id, "sourcing_feed_judgement", decided_by, run_token, 1, "completed",
+            record_run(sessions, call_id, "sourcing_feed_judgement", decided_by, run_token, 1, "completed",
                         started, [episode["feed_url"]], [episode["url"]],
                         0.6 if decided_by == "rules" else 0.75)
             record["judgement"] = {"decided_by": decided_by, "reasoning": feed["reasoning"],

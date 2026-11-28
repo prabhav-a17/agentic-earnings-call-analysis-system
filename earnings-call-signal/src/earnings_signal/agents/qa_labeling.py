@@ -9,7 +9,7 @@ import re
 from sqlalchemy import select
 
 from earnings_signal.agents.podscan_import import parse_safe_xml
-from earnings_signal.agents.sourcing import PROVIDER_NAME, _record_run
+from earnings_signal.agents.sourcing import PROVIDER_NAME, record_run
 from earnings_signal.agents.tool_session import ToolSession
 from earnings_signal.models import AudioFile, Company, DataSource, EarningsCall
 from earnings_signal.schemas import TranscriptionResult
@@ -509,17 +509,17 @@ def run_labeling(sessions, call_id: str, processed_dir: Path, feeds_dir: Path, l
         inputs_refs = [str(inputs["transcript_path"])] + ([inputs["feed_snapshot"]] if inputs["feed_snapshot"] else [])
         output = str(processed_dir / f"{call_id}_qa_labels_v1.json")
         qa = result["qa_start"]
-        _record_run(sessions, call_id, "qa_start_detection", qa["method"] if qa else "none", run_token, 1,
+        record_run(sessions, call_id, "qa_start_detection", qa["method"] if qa else "none", run_token, 1,
                     "completed" if qa else "failed", started, inputs_refs, [output] if qa else [],
                     0.8 if qa and qa["method"] == "chapter_marker" else 0.5 if qa else 0.0,
                     None if qa else "Q&A start not found")
         attempt = 1
         if result["llm_error"]:
-            _record_run(sessions, call_id, "qa_speaker_labeling", "llm", run_token, 1, "failed", started,
+            record_run(sessions, call_id, "qa_speaker_labeling", "llm", run_token, 1, "failed", started,
                         inputs_refs, error=result["llm_error"])
             attempt = 2
         if qa:
-            _record_run(sessions, call_id, "qa_speaker_labeling", result["decided_by"], run_token, attempt,
+            record_run(sessions, call_id, "qa_speaker_labeling", result["decided_by"], run_token, attempt,
                         "completed", started, inputs_refs, [output],
                         round(sum(row["confidence"] for row in result["segments"]) / max(len(result["segments"]), 1), 3))
     return result
