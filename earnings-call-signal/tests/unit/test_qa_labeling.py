@@ -71,11 +71,24 @@ def test_rules_split_turns_and_name_executives():
     people = parse_participants(DESCRIPTION, parse_chapters(DESCRIPTION))
     labels = rule_labels(segments(), 2, people)
     assert [labels[index]["role"] for index in range(2, 15)] == [
-        "operator", "operator", "analyst", "analyst", "executive", "executive", "executive", "executive",
+        "operator", "operator", "analyst", "analyst", "executive", "executive", "executive", "mixed",
         "executive", "executive", "operator", "mixed", "mixed"]
     assert labels[6]["speaker"] == UNIDENTIFIED
     assert [labels[index]["speaker"] for index in (10, 11)] == ["John Park", "John Park"]
     assert labels[4]["speaker"] == "Dana"
+    assert labels[9]["evidence"] == "possible analyst follow-up inside the answer"
+
+
+def test_follow_up_question_inside_answer_is_excluded_and_unlisted_names_kept():
+    lines = [(200, "Our first question comes from Sam. Your line is open."), (205, "What about demand?"),
+             (210, "Yeah, Sam, this is Brian. Demand is strong in every region we serve."),
+             (215, "Okay, thanks. And then one follow up on pricing for next year"),
+             (220, "in the southern region specifically"),
+             (225, "Sure. Pricing will be stable and we expect modest increases next year.")]
+    labels = rule_labels(segments(lines), 0, [])
+    assert [labels[index]["role"] for index in range(6)] == [
+        "operator", "analyst", "executive", "mixed", "mixed", "executive"]
+    assert labels[2]["speaker"] == "Brian (unlisted)" and labels[5]["speaker"] == "Brian (unlisted)"
 
 
 def test_intervals_trim_drop_handoffs_and_exclude_ir():
