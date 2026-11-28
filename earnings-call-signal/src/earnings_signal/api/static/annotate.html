@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Delivery Ratings</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0d1421;--panel:#172235;--line:#2b3a50;--text:#eef4fc;--muted:#a4b3c7;--blue:#72bcff;--amber:#f2c46d;--green:#79d6ad}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -15%,#203c5c 0,transparent 48%),var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}
+    main{max-width:760px;margin:38px auto;padding:0 20px}.panel{background:linear-gradient(145deg,#182438,#121c2b);border:1px solid var(--line);border-radius:16px;padding:25px;box-shadow:0 14px 40px #03081070}h1{font-size:24px;margin:0 0 4px}.sub,.muted{color:var(--muted)}.sub{margin:0 0 20px}.instruction{border:1px solid #65522f;background:#332a1c66;border-radius:9px;padding:12px 14px;font-size:14px}.instruction strong{color:var(--amber)}
+    .rater{display:flex;align-items:center;gap:12px;margin:18px 0}.rater label{font-size:13px;color:var(--muted)}.rater input{max-width:185px;background:#0c1523;border:1px solid var(--line);border-radius:7px;color:var(--text);padding:8px}
+    .progressline{display:flex;justify-content:space-between;margin:21px 0 8px;font-size:13px;color:var(--muted)}.track{height:7px;background:#09111d;border-radius:9px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,#4d91d0,#83d2ff);width:0;transition:width .2s}
+    audio{width:100%;margin:22px 0 10px}.ratingtitle{font-size:16px;margin:18px 0 10px}.scale{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}.rate{cursor:pointer;border:1px solid var(--line);border-radius:9px;background:#111b2a;color:var(--text);padding:12px 5px}.rate strong{display:block;font-size:21px}.rate small{display:block;color:var(--muted);font-size:10px;margin-top:5px}.rate.selected{border-color:var(--blue);background:#1d3853;box-shadow:inset 0 0 0 1px var(--blue)}
+    .quality{margin-top:15px}.quality label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}.quality select{background:#0c1523;border:1px solid var(--line);color:var(--text);border-radius:7px;padding:9px;min-width:230px}.nav{display:flex;justify-content:space-between;gap:12px;margin-top:24px}.nav button,.save{border:1px solid var(--line);border-radius:8px;background:#111b2a;color:var(--text);padding:10px 15px;font:inherit;cursor:pointer}.nav button:hover,.save:hover{border-color:var(--blue)}button:disabled{opacity:.4;cursor:default}.save{background:#286ba7;border-color:#286ba7;margin-top:18px}.notice{min-height:24px;color:var(--green);font-size:14px;margin-top:8px}.hidden{display:none!important}.footer{font-size:12px;color:var(--muted);margin:14px 2px}
+    @media(max-width:550px){main{margin:15px auto}.panel{padding:18px}.scale{gap:5px}.rate{padding:9px 2px}.rate small{font-size:9px}.rater{flex-wrap:wrap}}
+  </style>
+</head>
+<body><main><section class="panel">
+  <h1>Voice Delivery Rating</h1><p class="sub">Listen to each short clip and rate the vocal delivery.</p>
+  <div class="instruction"><strong>Rate the voice, not the message.</strong> Ignore whether the statement sounds true, persuasive, or financially good or bad. Rate only how uncertain or certain the delivery sounds. Don’t search for the speaker or call. If the recording makes delivery hard to judge, mark the clip poor or unratable.</div>
+  <div class="rater"><label for="rater">Anonymous reviewer code</label><input id="rater" maxlength="80" autocomplete="off"></div>
+  <div class="progressline"><span id="counter">Loading clips…</span><span id="rated">0 rated</span></div><div class="track"><div id="fill" class="fill"></div></div>
+  <div id="workspace" class="hidden"><audio id="audio" controls preload="none"></audio>
+    <h2 class="ratingtitle">How uncertain does the voice sound?</h2>
+    <div class="scale" id="scale"></div>
+    <div class="quality"><label for="quality">Recording quality for judging vocal delivery</label><select id="quality"><option value="good">Clear enough to rate</option><option value="poor">Poor audio, hard to judge</option><option value="unratable">Cannot rate this clip</option></select></div>
+    <div class="nav"><button id="prev">← Previous</button><button id="next">Next →</button></div>
+    <button id="save" class="save">Save ratings</button><div id="notice" class="notice"></div>
+  </div><div id="error" class="notice"></div>
+  <p class="footer">Ratings describe a listener’s impression of vocal uncertainty. They do not establish the speaker’s actual mental state. Ratings are saved locally with your anonymous code.</p>
+</section></main>
+<script>
+  const params=new URLSearchParams(location.search),batchId=params.get('batch');
+  const $=s=>document.querySelector(s);let batch,clips=[],index=0,ratings={};
+  const safeId=s=>s.replace(/[^a-zA-Z0-9_-]/g,'');
+  let rater=localStorage.getItem('voice-rating-code');if(!rater){rater='reviewer-'+crypto.randomUUID().slice(0,8);localStorage.setItem('voice-rating-code',rater)}$('#rater').value=rater;
+  function stateKey(){return `voice-rating-draft-${batchId}-${$('#rater').value}`}
+  function updateCount(){const done=Object.values(ratings).filter(x=>x.quality!=='good'||x.rating!==null).length;$('#rated').textContent=`${done} rated`;$('#fill').style.width=`${clips.length?100*done/clips.length:0}%`}
+  function render(){if(!clips.length)return;const clip=clips[index];$('#counter').textContent=`Clip ${index+1} of ${clips.length}`;$('#audio').src=clip.audio_url;$('#quality').value=ratings[clip.clip_id]?.quality||'good';document.querySelectorAll('.rate').forEach(b=>b.classList.toggle('selected',ratings[clip.clip_id]?.rating===Number(b.dataset.rating)));$('#prev').disabled=index===0;$('#next').disabled=index===clips.length-1;$('#notice').textContent='';updateCount()}
+  function saveDraft(){localStorage.setItem(stateKey(),JSON.stringify(ratings));localStorage.setItem('voice-rating-code',$('#rater').value)}
+  $('#scale').innerHTML=[1,2,3,4,5].map((n)=>`<button class="rate" data-rating="${n}"><strong>${n}</strong><small>${['Very certain','Mostly certain','Neither / unclear','Mostly uncertain','Very uncertain'][n-1]}</small></button>`).join('');
+  $('#scale').onclick=e=>{const b=e.target.closest('.rate');if(!b)return;const id=clips[index].clip_id;ratings[id]={rating:Number(b.dataset.rating),quality:'good'};$('#quality').value='good';saveDraft();render()};
+  $('#quality').onchange=()=>{const id=clips[index].clip_id,quality=$('#quality').value;ratings[id]={rating:quality==='good'?(ratings[id]?.rating??null):null,quality};saveDraft();render()};
+  $('#prev').onclick=()=>{if(index>0){index--;render()}};$('#next').onclick=()=>{if(index<clips.length-1){index++;render()}};
+  $('#rater').onchange=()=>{try{ratings=JSON.parse(localStorage.getItem(stateKey())||'{}')}catch{ratings={}}render()};
+  $('#save').onclick=async()=>{const missing=clips.filter(c=>!ratings[c.clip_id]||(ratings[c.clip_id].quality==='good'&&ratings[c.clip_id].rating===null));if(missing.length){$('#notice').textContent=`Rate or mark audio quality for all clips first (${missing.length} remaining).`;return}const payload={annotator_code:$('#rater').value.trim(),ratings:clips.map(c=>({clip_id:c.clip_id,rating:ratings[c.clip_id].rating, audio_quality:ratings[c.clip_id].quality}))};if(!payload.annotator_code){$('#notice').textContent='Enter a reviewer code.';return}const res=await fetch(`/api/annotation-batches/${encodeURIComponent(batchId)}/ratings`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const body=await res.json();$('#notice').textContent=res.ok?`Saved ${body.saved_count} clip ratings.`:(body.detail||'Could not save ratings.')};
+  async function init(){if(!batchId){$('#error').textContent='This page needs a batch ID. Create a batch with scripts/create_voice_annotation_batch.py.';return}const res=await fetch(`/api/annotation-batches/${encodeURIComponent(safeId(batchId))}`);if(!res.ok){$('#error').textContent='Could not load this annotation batch.';return}batch=await res.json();clips=batch.clips;try{ratings=JSON.parse(localStorage.getItem(stateKey())||'{}')}catch{ratings={}}$('#workspace').classList.remove('hidden');render()}
+  init().catch(e=>$('#error').textContent=`Unable to load the batch: ${e.message}`);
+</script></body></html>

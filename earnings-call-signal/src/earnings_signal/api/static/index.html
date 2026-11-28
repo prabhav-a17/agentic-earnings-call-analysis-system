@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Earnings Call Signal Review</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0c1220;--panel:#141d2d;--line:#27354b;--muted:#9aabc1;--text:#eef4fc;--blue:#6cb6ff;--amber:#f2bd62;--red:#ff7f80;--green:#79d6ad}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#203754 0,transparent 45%),var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+    header{padding:28px max(24px,calc((100vw - 1200px)/2));border-bottom:1px solid var(--line)}h1{font-size:22px;margin:0 0 4px}header p,.muted{color:var(--muted);margin:0}.layout{max-width:1200px;margin:26px auto;padding:0 24px;display:grid;grid-template-columns:290px 1fr;gap:20px}
+    .panel{background:linear-gradient(150deg,#172235,#111a29);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 12px 35px #03081255}.list{display:grid;gap:10px;margin-top:15px}.item{width:100%;text-align:left;background:#111a29;border:1px solid var(--line);border-radius:10px;padding:13px;color:var(--text);cursor:pointer}.item:hover,.item.active{border-color:var(--blue)}.item strong{display:block}.item small{color:var(--muted)}
+    .top{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}.company{color:var(--muted);font-size:14px}.score{font-size:42px;line-height:1.1;font-weight:700;letter-spacing:-1px}.direction{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--amber)}.metrics{display:flex;gap:20px;align-items:center}.metric small{display:block;color:var(--muted)}.badge{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:4px 10px;color:var(--amber);font-size:12px}
+    h2{font-size:15px;margin:24px 0 11px}h3{font-size:13px;margin:0 0 8px}.barrow{display:grid;grid-template-columns:180px 1fr 145px;gap:10px;align-items:center;margin:11px 0;font-size:13px}.track{height:9px;background:#0a111c;border-radius:10px;overflow:hidden}.bar{height:100%;background:linear-gradient(90deg,#569eea,#8cceff);border-radius:10px}.warning{border-left:3px solid var(--amber);padding:8px 11px;margin:7px 0;background:#33281466;color:#f5dbab;border-radius:0 7px 7px 0;font-size:13px}.evidence{border:1px solid var(--line);border-radius:9px;padding:13px;margin:9px 0;background:#101827}.quote{font-family:Georgia,serif;font-size:15px}.pill{font-size:11px;color:var(--muted);margin-top:8px}.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--muted);font-size:12px}.flow span{background:#101827;border:1px solid var(--line);padding:5px 8px;border-radius:6px}.flow b{color:var(--blue);font-weight:500}
+    label{display:block;color:var(--muted);font-size:12px;margin:10px 0 4px}input,select,textarea{font:inherit;color:var(--text);background:#0b1320;border:1px solid var(--line);border-radius:7px;padding:9px;width:100%}textarea{min-height:70px;resize:vertical}button.submit{margin-top:12px;background:#3277bb;border:0;color:white;border-radius:7px;padding:10px 14px;font:inherit;cursor:pointer}.submit:hover{background:#438ed5}.statusline{color:var(--green);font-size:13px;margin-top:8px}.details{display:grid;grid-template-columns:1fr 1fr;gap:10px}.detailbox{background:#101827;border:1px solid var(--line);border-radius:8px;padding:11px}.detailbox small{display:block;color:var(--muted)}.empty{color:var(--muted);padding:30px 0;text-align:center}
+    @media(max-width:800px){.layout{grid-template-columns:1fr}.list{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.barrow{grid-template-columns:130px 1fr 115px}.top{display:block}.metrics{margin-top:16px}.details{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <header><h1>Earnings Call Signal Review</h1><p>Evidence and quality review for company-level research signals</p></header>
+  <main class="layout">
+    <aside class="panel"><h2 style="margin-top:0">Signals</h2><p class="muted">Select a generated call signal.</p><div id="signals" class="list"><div class="empty">Loading…</div></div></aside>
+    <section class="panel" id="detail"><div class="empty">Choose a signal to inspect its score, evidence, and data quality.</div></section>
+  </main>
+  <script>
+    const $ = s => document.querySelector(s);
+    const esc = x => String(x ?? "").replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let signals=[];
+    async function loadSignals(){
+      const res=await fetch('/api/signals'); signals=await res.json();
+      $('#signals').innerHTML=signals.length?signals.map(s=>`<button class="item" data-id="${esc(s.id)}"><strong>${esc(s.ticker)} · ${esc(s.quarter)}</strong><small>${esc(s.direction)} · ${s.score==null?'n/a':Number(s.score).toFixed(3)} · ${esc(s.review_status)}</small></button>`).join(''):'<div class="empty">No signals yet. Generate one with the local CLI.</div>';
+      document.querySelectorAll('.item').forEach(b=>b.onclick=()=>showSignal(b.dataset.id));
+      if(signals.length) showSignal(signals[0].id);
+    }
+    function flow(){return `<div class="flow"><span>Transcript + audio</span><b>→</b><span>Features</span><b>→</b><span>Historical baseline</span><b>→</b><span>Weighted score</span><b>→</b><span>Evidence review</span></div>`}
+    async function showSignal(id){
+      document.querySelectorAll('.item').forEach(b=>b.classList.toggle('active',b.dataset.id===id));
+      const d=await (await fetch('/api/signals/'+encodeURIComponent(id))).json();
+      const features=Object.entries(d.raw_features||{});
+      const weights=d.feature_weights||{};
+      const standardized=d.standardized_features||{};
+      const max=Math.max(0.001,...Object.values(standardized).map(v=>Math.abs(Number(v)||0)));
+      const bars=features.map(([k,v])=>`<div class="barrow"><span>${esc(k.replaceAll('_',' '))}</span><div class="track"><div class="bar" style="width:${Math.max(3,Math.abs(Number(standardized[k])||0)/max*100)}%"></div></div><span>z ${v==null?'missing':Number(v).toFixed(2)} · used ${standardized[k]==null?'—':Number(standardized[k]).toFixed(2)} · w ${weights[k]==null?'—':Number(weights[k]).toFixed(2)}</span></div>`).join('');
+      const warnings=(d.warnings||[]).map(w=>`<div class="warning">${esc(w.replaceAll('_',' '))}</div>`).join('')||'<p class="muted">No signal warnings.</p>';
+      const evidence=(d.evidence||[]).map(e=>`<article class="evidence"><div class="quote">“${esc(e.quote)}”</div><div class="pill">${esc(e.quality_flag)}${e.start_time==null?' · audio time unavailable':` · ${Number(e.start_time).toFixed(1)}s`}</div></article>`).join('')||'<p class="muted">No evidence spans were attached.</p>';
+      const validation=(d.validations||[]).map(v=>`<div class="detailbox"><strong>${esc(v.check_name)}</strong><small>${esc(v.status)} · ${esc(JSON.stringify(v.details))}</small></div>`).join('')||'<p class="muted">No Phase 7 validation run recorded yet.</p>';
+      const reviews=(d.reviews||[]).map(r=>`<div class="detailbox"><strong>${esc(r.decision)} · ${esc(r.reviewer)}</strong><small>${esc(r.reviewed_at)}${r.notes?' · '+esc(r.notes):''}</small></div>`).join('');
+      $('#detail').innerHTML=`<div class="top"><div><div class="company">${esc(d.company)} · ${esc(d.ticker)} · ${esc(d.quarter)} · ${esc(d.call_date)}</div><h2 style="font-size:20px;margin:5px 0 14px">Company communication signal</h2><div class="score">${d.score==null?'n/a':Number(d.score).toFixed(3)}</div><div class="direction">${esc(d.direction)} · higher means more concerning pattern</div></div><div class="metrics"><div class="metric"><strong>${d.confidence==null?'n/a':(Number(d.confidence)*100).toFixed(0)+'%'}</strong><small>Signal confidence</small></div><div class="metric"><span class="badge">${esc(d.review_status)}</span><small>Human review</small></div></div></div>
+      <h2>How this result is produced</h2>${flow()}<p class="muted" style="margin-top:10px">Available features are standardized against earlier calls, multiplied by their displayed weights, and combined. Missing inputs are excluded and warned about. Confidence describes evidence coverage, not correctness.</p>
+      <h2>Feature values and weights</h2>${bars}<div class="details"><div class="detailbox"><small>Model</small>${esc(d.model_version)}</div><div class="detailbox"><small>Configuration fingerprint</small>${esc((d.config_hash||'').slice(0,16))}…</div></div>
+      <h2>Quality and validation warnings</h2>${warnings}<div class="details">${validation}</div>
+      <h2>Transcript evidence</h2>${evidence}
+      <h2>Human review</h2><p class="muted">Record a review decision. It is stored with reviewer, time, notes, and an audit event.</p><form id="review"><label>Reviewer</label><input name="reviewer" required maxlength="255" placeholder="Your name"><label>Decision</label><select name="decision"><option value="approved">Approved</option><option value="modified">Modified</option><option value="rejected">Rejected</option><option value="needs_more_evidence">Needs more evidence</option><option value="insufficient_data">Insufficient data</option></select><label>Notes</label><textarea name="notes" placeholder="Explain your review or changes"></textarea><button class="submit">Save review</button><div class="statusline" id="review-status"></div></form>${reviews?`<h2>Review history</h2><div class="details">${reviews}</div>`:''}`;
+      $('#review').onsubmit=async ev=>{ev.preventDefault();const body=Object.fromEntries(new FormData(ev.target));const res=await fetch('/api/signals/'+encodeURIComponent(id)+'/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await res.json();$('#review-status').textContent=res.ok?'Review saved and audit logged.':(result.detail||'Could not save review.');if(res.ok)loadSignals();};
+    }
+    loadSignals().catch(e=>$('#signals').innerHTML=`<div class="warning">Could not load signals: ${esc(e.message)}. Start the local FastAPI service.</div>`);
+  </script>
+</body>
+</html>

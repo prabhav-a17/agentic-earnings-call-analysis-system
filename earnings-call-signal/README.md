@@ -1,6 +1,6 @@
 # Earnings Call Signal
 
-An evidence-supported, company-level earnings-call research system. **Phases 1 through 5 are implemented.** The local pipeline imports the supplied NVIDIA Q3 FY27 transcript PDF and MP3, parses Q&A, checks audio, transcribes with local Whisper, aligns text to audio, stores linguistic and acoustic features, and calculates prior-call executive baselines with quality flags. It does **not** produce a company signal yet. No API keys or paid services are needed.
+An evidence-supported, company-level earnings-call research system. **Phases 1 through 5 and the Phase 7 review scaffold are implemented; Phase 6 scoring remains gated pending a defensible vocal-uncertainty measure.** The local pipeline imports NVIDIA sources, processes audio/transcripts, computes exploratory features and retrospective baselines, and produces review artifacts. No API keys or paid services are needed.
 
 ## Technology stack
 
@@ -16,11 +16,11 @@ An evidence-supported, company-level earnings-call research system. **Phases 1 t
 | Transcription | Whisper base | Local timestamped speech-to-text; model download is explicit |
 | Later research analysis | pandas, scikit-learn | Feature processing and time-based validation; optional extras |
 | Later acoustic features and diarization | librosa, Parselmouth, pyannote.audio | Optional speech features and speaker model |
-| Later interface | FastAPI | Optional read and review service after the local pipeline works |
+| Local review and annotation UI | FastAPI | Inspect signals, record human reviews, and prepare anonymous voice-rating batches |
 
 SQLite is the default. `docker-compose.yml` offers a PostgreSQL development service under an optional profile; nothing starts automatically.
 
-## Local setup and Phase 5 usage
+## Local setup and Phase 6 usage
 
 From this directory:
 
@@ -40,6 +40,11 @@ python scripts/import_podscan_history.py                 # discovery and size es
 python scripts/import_podscan_history.py --download      # all older MP3s; about 940 MB today
 python scripts/import_podscan_transcripts.py --fetch-missing
 python scripts/calculate_baselines.py --call-id nvda-fy2027q3-20261117 --retrospective
+python scripts/process_podscan_history.py --transcribe
+python scripts/generate_signal.py --call-id nvda-fy2027q3-20261117 --retrospective
+python scripts/validate_signals.py
+pip install -e '.[api]'                 # optional local dashboard dependency
+python scripts/run_dashboard.py         # open http://127.0.0.1:8000
 ```
 
 The default `run_pipeline.py` imports the synthetic fixture. With the supplied NVIDIA PDF and MP3 in their current locations, `--process-audio` converts the real recording to 16-kHz mono PCM, checks duration/silence/clipping, and writes whole-call plots. `--whisper` also transcribes it using `data/models/base.pt`. The model download is about 139 MB; it is **not** part of tests or normal fixture import. To validate a short run first, add `--whisper-seconds 30`. Expected real-call output includes:
@@ -81,13 +86,75 @@ Acoustic features are computed per timed Whisper segment and again for labeled P
 
 `calculate_baselines.py` computes a per-executive, per-feature mean and sample standard deviation from **one aggregate value per earlier call**. Its z-score is `(current value - historical mean) / historical standard deviation`. The required count and maximum allowable audio-silence change are in `configs/signal_config.yaml`. It uses only earlier calls for the same company, speaker name, and role. A prior transcript and, for acoustic features, its audio must have been collected by the target call date. This conservative cutoff prevents later imports or revised content from silently entering a historical replay; it can also exclude material that was public earlier but imported locally later. Only acoustic values with valid text/audio alignment are eligible. Synthetic non-speech data is excluded.
 
-The full result is saved as `data/outputs/<call_id>_baselines_<content-hash>.json` and baseline statistics are recorded in `historical_baselines` under stable, revision-aware IDs. Adding an earlier call creates a new record and preserves the old snapshot. Each output row lists source call IDs and quality flags. Missing current values, fewer than three earlier observations, zero variance, a role change, uncertain speaker identity, and an audio-quality shift are explicit. Default as-of mode excludes sources collected after the target call. `--retrospective` admits those earlier-call sources for research backfill and flags every resulting comparison as `retrospective_source`; it is not a verified live-as-of replay. The current NVIDIA run has 48 feature baselines and four retrospective linguistic z-scores for Colette Kress. All retain speaker-identity and retrospective-source warnings. Acoustic z-scores remain unavailable. It creates no signal.
+The full result is saved as `data/outputs/<call_id>_baselines_<content-hash>.json` and baseline statistics are recorded in `historical_baselines` under stable, revision-aware IDs. Adding an earlier call creates a new record and preserves the old snapshot. Each output row lists source call IDs and quality flags. Missing current values, fewer than three earlier observations, zero variance, a role change, uncertain speaker identity, and an audio-quality shift are explicit. Default as-of mode excludes sources collected after the target call. `--retrospective` admits those earlier-call sources for research backfill and flags every resulting comparison as `retrospective_source`; it is not a verified live-as-of replay. Current historical coverage consists of three earlier calls with speaker-labeled transcripts. Whisper transcripts from the other calls do not identify executives and are excluded from executive baselines.
 
 The [Podscan NVIDIA podcast page](https://podscan.fm/podcasts/nvidia-corp-earnings-call-podcast-nvda) links a public Castify RSS feed. `import_podscan_history.py` reads that feed, accepts only exact NVIDIA call titles and media URLs under the expected podcast path, excludes the target Q3 call, and downloads MP3s atomically with a 250 MB per-file cap. The current archive contains **29 older audio entries, 28 distinct fiscal quarters, 940,324,858 bytes**. One FY2024 Q2 quarter has two uploads; the alternate is marked `duplicate_candidate`. One FY2020 Q2 listing has a date inconsistent with its fiscal quarter and is quarantined as `date_anomaly`. One Q4 FY2026 RSS length was stale; its actual 63.9 MB download is retained with `rss_length_mismatch`. These warnings are never treated as feature observations. The download index with hashes and URLs is under ignored `data/processed/`, and source records are in SQLite.
 
 The fetched RSS snapshot is retained locally at `data/raw/podscan/nvda_feed_20261126.xml` for reproducibility. Each episode has a completed `AgentRun` with input/output references; failures are recorded with bounded retries from `processing.max_retries`.
 
-Podscan's public Q2 transcript is still marked as processing, so `import_podscan_transcripts.py` pairs the three newest older audio calls with separately sourced NVIDIA-hosted FactSet corrected PDFs listed in `configs/nvda_history_transcripts.json`. It stores 33, 34, and 45 parsed turns and 50, 45, and 70 linguistic feature values for FY2027 Q2, FY2027 Q1, and FY2026 Q4 respectively. The PDFs have reproduction restrictions and remain local. Pairing is by company and fiscal quarter; a voice-level match to each MP3 has not yet been verified. The remaining 26 audio entries are downloaded but lack transcript-derived or acoustic features.
+Podscan's public Q2 transcript is still marked as processing, so `import_podscan_transcripts.py` pairs the three newest older audio calls with separately sourced NVIDIA-hosted FactSet corrected PDFs listed in `configs/nvda_history_transcripts.json`. It stores 33, 34, and 45 parsed turns and 50, 45, and 70 linguistic feature values for FY2027 Q2, FY2027 Q1, and FY2026 Q4 respectively. The PDFs have reproduction restrictions and remain local. Pairing is by company and fiscal quarter; a voice-level match to each MP3 has not yet been verified. `process_podscan_history.py --transcribe` has now locally processed 27 eligible recordings with Whisper and audio checks. The alternate FY2024 Q2 upload and anomalous FY2020 Q2 listing remain excluded from this processing run. The other Whisper transcripts are timestamped text, but lack verified speaker identities and cannot be used for executive baselines.
+
+### Phase 6 company signal
+
+`generate_signal.py` combines available normalized baseline deviations using the configured weights, renormalizing across available features and surfacing missing-feature warnings. Higher values mean a more concerning communication pattern; thresholds are in `configs/signal_config.yaml`. The report stores raw and standardized values, effective/configured weights, contributors, evidence references, confidence, warnings, version/config digest, and pending review status. It does not produce trade instructions or an investment decision.
+
+The initial retrospective NVIDIA composite (score -0.049) was superseded after review because the acoustic deviation measure was not a valid vocal-uncertainty score and transcript-content features conflicted with the voice-only scope. The current output is **unavailable / needs more evidence**; the legacy composite is retained only as an explicitly unvalidated diagnostic. The current artifact is `data/outputs/nvda-fy2027q3-20261117_signal_c079fff5-b2c.json`. The report warns that source material was collected after the target call. The corrected transcript has no audio timestamps. No directional or predictive conclusion should be drawn.
+
+An early baseline-JSON aggregation experiment is preserved as `scripts/generate_signal_from_baseline_json_experimental.py`. It can emit bullish/neutral/bearish research labels from linguistic z-scores, but it is **not calibrated or approved as the project signal**, is disconnected from the review dashboard, and must not be treated as an investment recommendation. The database-backed `scripts/generate_signal.py` remains gated and records an unavailable result until voice-only uncertainty is validated.
+
+### Phase 7 validation, review, and dashboard
+
+`validate_signals.py` compares every stored signal's source collection timestamps with its earnings-call timestamp and persists the result in `ValidationResult`. The check uses precise timestamps, so a file collected later on the same calendar day is still flagged. For the NVIDIA backfill, a failure is expected: the source material was imported after the target call. This is useful evidence that the historical reconstruction is retrospective; it does not erase or modify the signal.
+
+Historical return research is separate and strictly offline. To run it, provide a local CSV with `signal_id`, `call_date`, `composite_score`, and `forward_return_30d`, `forward_return_60d`, `forward_return_90d` columns:
+
+```bash
+python scripts/validate_signals.py --returns-csv path/to/your_returns.csv --train-fraction 0.7
+```
+
+Rows are sorted by the stored call date; signal scores are loaded from the database rather than trusted from the CSV. Rows for signals that fail as-of checks or are marked retrospective are excluded and counted. The later portion is a holdout and is never passed into signal generation. The report includes sample counts, Pearson and Spearman association, p-values, a Pearson confidence interval when sample size permits, and limitations. Missing return observations are counted, and small holdouts do not get performance estimates. No return dataset is bundled, so no predictive-performance result is claimed. Output is written to ignored `data/outputs/phase7_validation.json`.
+
+`record_review.py` records an append-only review and audit event from the command line, or use the optional local FastAPI dashboard. For example: `python scripts/record_review.py --signal-id <id> --reviewer "Your Name" --decision needs_more_evidence --notes "Need audio-linked excerpts"`. The dashboard shows signal direction/score, raw and standardized feature values, effective weights, evidence excerpts, warnings, validation results, and review history. Its form supports approved, modified, rejected, needs-more-evidence, and insufficient-data decisions. Run it bound to localhost only; this MVP has no user authentication and is intended for a trusted local machine.
+
+#### Upload a call and prepare an annotation batch
+
+The local organizer page lets a reviewer upload a call recording, listen to it, mark intervals they believe contain management speech, and export an anonymous reviewer ZIP. It standardizes supported audio (WAV, MP3, M4A, MP4, AAC) to mono 16 kHz WAV. Uploads are limited to 250 MB and calls to three hours. No API key or cloud service is used.
+
+Start the dashboard and open `http://127.0.0.1:8000/prepare`:
+
+```bash
+pip install -e '.[api]'
+python scripts/run_dashboard.py
+```
+
+Upload the call, optionally enter a private organizer label, then play the audio and mark management-only intervals. Use pseudonymous speaker codes (for example, `voice_1`) to group intervals. The tool slices the selected ranges into short clips and downloads a ZIP for reviewers. Reviewers rate vocal delivery offline and return their JSON; use the existing `merge_voice_annotations.py` workflow to combine their responses. The private key linking clips to call, speaker code, and timestamps stays in the local batch directory and is not included in the ZIP.
+
+The interval selection is manual: this page does not identify speakers, transcribe the call, or verify that a selected voice belongs to management. Organizer labels are explicitly marked as unverified. Audio can reveal context even when metadata is removed. Uploads and reviewer batches are stored under ignored `data/processed/` and `data/outputs/` paths. Keep the service on localhost; it has no authentication and is not designed for internet exposure. Obtain appropriate rights to store, clip, and share call audio.
+
+### Supplied SPSS vocal-confidence features
+
+The repository-root `data-all.sav` contains 600 labeled utterance rows and acoustic feature columns, covering 20 speakers in two experiments. It includes six listener rating fields and `avgRating`, which matches their row mean. `train_voice_uncertainty.py` trains a tabular baseline for listener-perceived vocal uncertainty (`6 - avgRating`) using pitch contour, relative energy, speech rate, silence fraction, and voiced fraction. It excludes transcript, prompt, identity, gender, and speaker self-rating features. Validation holds out entire speakers in grouped folds and compares a ridge model and extra-trees model against a training-mean baseline, selecting by grouped out-of-fold MAE. It writes a report and a local model artifact. This is not an end-to-end audio model, and lab elicitation is not the same domain as executive earnings-call speech. Check the source corpus terms before broader or commercial model use.
+
+```bash
+pip install -e '.[research]'
+python scripts/train_voice_uncertainty.py
+```
+
+To collect ratings on aligned management audio, create a small anonymous clip batch and export a shareable, offline ZIP:
+
+```bash
+python scripts/create_voice_annotation_batch.py --call-id nvda-fy2027q3-20261117
+python scripts/export_voice_annotation_bundle.py --batch-id <batch_id>
+```
+
+Send the generated `data/outputs/voice_annotation_<batch_id>.zip` to each reviewer. They extract it, open `annotate.html` offline, rate perceived vocal uncertainty from 1 (very certain) to 5 (very uncertain), and return their downloaded JSON file. The ZIP uses identical anonymous clip IDs for every reviewer and contains no ticker, transcript, date, speaker label, or market data. Once all JSONs are collected, merge them with:
+
+```bash
+python scripts/merge_voice_annotations.py --batch-id <batch_id> \\
+  --ratings-file /path/to/reviewer1.json --ratings-file /path/to/reviewer2.json
+```
+
+The merger checks batch/clip IDs and rating ranges, then writes per-clip means, spread, and pairwise Spearman agreement under the private batch folder. The private `private_key.json` maps anonymous IDs back to call, turn, and transcript speaker labels; do not share it with raters. This first batch has 18 clips from one call and only three transcript-labeled voices. Audio-to-speaker identity has not been voice-verified and speech content may itself reveal context. Treat the batch as a workflow pilot, not model-training evidence.
 
 ## Architecture and project layout
 
@@ -110,9 +177,9 @@ Each phase ends with passing tests, a runnable local example, sample output, ass
 3. **Audio pipeline — complete:** local WAV/MP3/M4A conversion to 16-kHz mono PCM; duration, silence, RMS, peak, and clipping checks; timestamped clips; waveform, spectrogram, and timestamped speaker-turn plots; mock transcription and local Whisper base adapter. Diarization falls back to transcript labels or unknown.
 4. **Features — complete:** structured local-rule Q&A output, cautious inconsistency flags, per-segment and text-aligned speaker acoustic measurements, exact quote verification, quality-aware storage, and timestamp-alignment checks. No quote or timestamp is invented.
 5. **Baselines — complete:** prior-call, executive-level feature histories, z-scores, role and quality checks, and explicit insufficient-history flags. Three older NVIDIA PDFs supply retrospective linguistic history; their as-of availability remains unverified.
-6. **Signal:** configurable aggregation, direction, confidence components, evidence references, versions, and a human-readable report.
-7. **Validation and review:** leakage checks, time-based historical research validation, decision recording, audit log, and review controls.
-8. **Optional integrations:** other provider adapters, pyannote, external LLM, FastAPI, and dashboard after the local pipeline works. The Podscan public-RSS audio importer is implemented; expanding transcript coverage and audio feature extraction remain open.
+6. **Signal — gated prototype:** a transparent aggregation prototype exists, but Phase 6 will not publish a direction or score until voice-only uncertainty features have a defensible definition and calibration. The earlier score is marked superseded.
+7. **Validation and review — initial implementation complete:** as-of source checks, offline chronological return evaluation, review decisions, audit events, a local signal dashboard, and an organizer UI for uploading calls and preparing anonymous audio-rating batches. No return observations are currently available, and the dashboard is local-only without authentication.
+8. **Optional integrations:** other provider adapters, pyannote, and external LLM after the local pipeline works. Expanding speaker-verified transcript coverage and acoustic feature reliability remain open.
 
 ## Planned provider and agent contracts
 
@@ -120,28 +187,98 @@ Each phase ends with passing tests, a runnable local example, sample output, ass
 
 To add a provider, implement the relevant interface, register it by name in configuration, preserve source lineage and licensing notes, and add fixture-based contract tests. To replace the LLM or transcription model, implement the same typed input/output contract, select it in `configs/signal_config.yaml`, and record the model version. Whisper base is implemented as a local optional adapter; an external LLM is scheduled for later phases.
 
-## Planned signal methodology
+## Signal methodology
 
-The sign convention is **higher score = more concerning communication pattern**, lower = more direct/confident. The configured five weights sum to 1. A later signal engine will combine standardized feature values, then classify scores below `-0.5` as positive, from `-0.5` through `0.5` as neutral, and above `0.5` as negative. Missing features and insufficient baselines will reduce confidence or make the signal unavailable rather than silently contribute zero. The report will show raw values, standardized values, weights, top drivers, exact transcript evidence, audio timestamps, quality warnings, model/config versions, validation status, and human review status.
+The intended sign convention is **higher score = more vocal uncertainty relative to the executive's own baseline**, lower = less. This convention is not yet calibrated. The former composite incorrectly treated any absolute acoustic deviation (including segment duration, energy, pitch, and pause differences) as concerning and mixed in transcript-content features. Its neutral output was therefore not a meaningful assessment. The new generator emits no direction or score until a voice-only measure has been defined and validated. Missing features and insufficient baselines must remain visible rather than silently contributing zero.
 
-Linguistic features will measure hedging, directness, unanswered questions, repetition, deflection, and topic avoidance in Q&A. Contradiction flags will identify *potential inconsistencies* between prepared remarks and answers with both quotes and timestamps. Acoustic features will describe rate, pauses, pitch, energy, and reliable voice measures; they are communication patterns, **not proof of deception**. Every quoted evidence span must match stored transcript text and valid offsets. Transcription, speaker identification, acoustic features, and overall signal confidence will be reported separately. Confidence represents data and evidence quality, not a guarantee of correctness.
+Linguistic features measure hedging, directness, unanswered questions, repetition, deflection, and topic avoidance in Q&A. Contradiction flags identify *potential inconsistencies* between prepared remarks and answers with quotes and timestamps when available. Acoustic features describe rate, pauses, pitch, energy, and reliable voice measures; they are communication patterns, **not proof of deception**. Every quoted evidence span must match stored transcript text and valid offsets. Transcription, speaker identification, acoustic features, and overall signal confidence are reported separately. Confidence represents data and evidence quality, not a guarantee of correctness.
 
 For a feature and executive, the implemented baseline uses only earlier eligible calls: `z = (current - historical_mean) / historical_std`. At least `baseline.minimum_observations` prior call values are required. Zero variance, missing values, role changes, uncertain speaker identity, and audio-quality shifts yield explicit quality flags. The signal engine will later decide how these observations affect the company-level signal.
 
-Historical validation will be an **offline research module**. It may join past signals to 30/60/90-day forward returns for evaluation, use chronological splits, report sample size, uncertainty, missingness, and out-of-sample metrics, and avoid predictive claims from small samples. Future returns never enter live inference. There is no portfolio sizing, execution, or autonomous investment decision logic.
+Historical validation is an **offline research module**. It can join past signals to 30/60/90-day forward returns for evaluation, use chronological splits, report sample size, uncertainty, missingness, and out-of-sample metrics, and avoid predictive claims from small samples. Future returns never enter live inference. There is no portfolio sizing, execution, or autonomous investment decision logic.
 
 ## Data sources, review, and limitations
 
 The local fixture is fully synthetic. Real transcript and audio sources may have different licenses, access terms, timestamps, and correction policies. The Podscan public-RSS importer records origin, retrieval time, hash, and usage notes; SEC filings, company webcasts, data vendors, and scraped pages are not interchangeable. No paid API is used.
 
-Planned review decisions are approved, modified, rejected, needs more evidence, and insufficient data. Each decision will include reviewer, time, notes, and an audit event. Reports will expose evidence and warnings before a reviewer acts. Source audio and transcripts may contain personal or proprietary information; local files and database should be access controlled, credentials kept in environment variables, and externally sourced records retained only under permitted terms. `.env` and working data are ignored by Git.
+Review decisions are approved, modified, rejected, needs more evidence, and insufficient data. Each decision includes reviewer, time, notes, and an audit event. Reports expose evidence and warnings before a reviewer acts. Source audio and transcripts may contain personal or proprietary information; local files and database should be access controlled, credentials kept in environment variables, and externally sourced records retained only under permitted terms. `.env` and working data are ignored by Git.
 
-To reproduce a future historical signal, retain the original source hashes and collection times, call ID, configuration hash, model/code versions, agent runs, evidence spans, and the set of earlier calls used for baselines. Phase 1 establishes the corresponding schema but does not yet implement signal replay.
+To reproduce a historical signal, retain the original source hashes and collection times, call ID, configuration hash, model/code versions, agent runs, evidence spans, and the set of earlier calls used for baselines. The current pipeline records much of this lineage, but a one-command replay and immutable environment capture remain to be implemented.
 
 ## Current limitations
 
-- Transcript import, Q&A linking, audio conversion/quality checks, plots, Whisper transcription, text/audio alignment, exploratory linguistic/acoustic features, and historical baseline calculations are implemented. Model-based diarization, signal generation, historical validation, review reports, API, and dashboard are not implemented yet.
-- Podscan's RSS MP3 links are publicly downloadable, while its visible Q2 transcript is still processing. The 26 older audio entries without paired PDFs are staged, not baseline features. [Podscan's REST API documentation](https://help.podscan.fm/en/article/using-the-rest-api-to-fetch-podcast-episode-data-5f4wyv/) describes account-gated API access; no API key or paid call is used.
+- The Phase 7 validation and local review path is implemented. Historical performance remains unevaluated until a suitable local returns dataset is supplied. The dashboard is a local MVP without authentication; the JSON evidence contains text excerpts, while precise audio-linked evidence is unavailable for the corrected historical PDFs.
+- Podscan's RSS MP3 links are publicly downloadable, while its visible Q2 transcript is still processing. Twenty-seven eligible recordings have local Whisper transcripts, but only three earlier calls have participant-labeled transcripts suitable for executive baselines. [Podscan's REST API documentation](https://help.podscan.fm/en/article/using-the-rest-api-to-fetch-podcast-episode-data-5f4wyv/) describes account-gated API access; no API key or paid call is used.
 - The schema is initial and has no migration framework; changing tables later will require migrations.
-- The synthetic WAV is non-speech. The current retrospective baseline has only three earlier transcript observations for Colette Kress; its four z-scores are exploratory and cannot establish predictive power.
-- `scripts/generate_report.py` exits with a clear message until a signal exists.
+- The synthetic WAV is non-speech. The current retrospective baseline has only three earlier speaker-labeled calls; source collection postdates the target call, voice identity is not verified, and the signal cannot establish predictive power.
+- The current NVIDIA signal is unavailable pending evidence and voice-only calibration. The old neutral score is marked superseded in the dashboard and retained for audit only.
+
+## Team handoff: remaining work
+
+This is a working research prototype, not a production scoring system. The most important remaining work is to collect defensible human labels on actual earnings-call audio, determine whether acoustic features generalize to that domain, and only then decide whether a company-level signal can be responsibly released. A market move after one call is not a ground-truth label for vocal uncertainty: it can reflect guidance, new information, market conditions, or events unrelated to the call.
+
+### Current state and what teammates can use today
+
+- The source project is in `earnings-call-signal/`. It installs as a Python package and uses SQLite locally. The repository-root `data-all.sav` is user-supplied training data and is deliberately not part of the source-code commit; each teammate must receive it through an approved private channel if they are authorized to use it.
+- A single-person local signal/review dashboard is available with `python scripts/run_dashboard.py`. `/` shows stored signals; `/prepare` uploads audio and prepares blinded audio-rating batches.
+- The organizer selects management intervals manually and uses pseudonymous voice codes. This is not automatic transcription, diarization, or verification of speaker identity.
+- Reviewer bundles work offline. Every reviewer should receive the same ZIP for a batch and rate clips independently. The organizer receives each exported ratings JSON and merges them with `scripts/merge_voice_annotations.py`.
+- The private mapping file in `data/processed/voice_annotation_batches/<batch_id>/private_key.json` must stay with the organizer. It contains the call and timestamp mapping and must not be committed or sent with reviewer bundles.
+- Signal generation currently gates the direction and score because there is no validated voice-only uncertainty measure for earnings calls. The NVIDIA neutral score is superseded; it should not be used as a result or as a training label.
+
+### Recommended work, in priority order
+
+#### 1. Make team annotation reproducible
+
+Use one coordinator to create each batch, distribute the exact same ZIP to all annotators, and collect one JSON per annotator. Store working exports in an access-controlled team folder, not Git. Agree on a short annotation protocol before rating: rate perceived vocal uncertainty from 1 (very certain) through 5 (very uncertain), focus on delivery rather than what the speaker says, mark poor/unratable audio, and avoid trying to identify speakers. Record the annotator code and batch ID. Do not share the private key.
+
+First useful pilot: annotate 30–50 clips from several calls, with at least three independent reviewers per clip. Include multiple executives, Q&A and prepared remarks, clean and difficult audio, and a few repeated clips to measure reviewer consistency. Inspect rating distributions, missingness, audio-quality flags, and pairwise agreement before training. Treat low agreement as a measurement problem to solve, not a reason to average away disagreement.
+
+#### 2. Improve the organizer and reviewer workflow
+
+The `/prepare` page is intentionally minimal. Next improvements should include a call metadata form (company, ticker, fiscal quarter/date, source and usage notes), a visible waveform/timeline to make interval selection easier, keyboard shortcuts, interval editing, and a saved draft so organizers can resume. The current upload stores audio and a private label, but does not create a normal `EarningsCall`/`AudioFile` database record or ingest a transcript. Add that linkage before treating uploads as pipeline calls. Add a batch index, export/merge status, and a clear duplicate-import warning.
+
+For multi-person teamwork, decide where the coordinator stores source audio, private keys, reviewer ZIPs, and returned ratings. The current app is local-only and has no accounts or shared database; it is not a collaborative web service. Do not expose it to the public internet. If a shared deployment is needed, first add authentication, authorization, encrypted storage, audit trails, retention controls, and a deployment review.
+
+#### 3. Add annotation workflow tests and safeguards
+
+Add tests for upload format and size rejection, corrupted audio, maximum duration, interval validation, clip boundaries, anonymous bundle contents, private-key exclusion, ratings validation, repeated annotator submissions, and merge behavior. Add a small synthetic audio fixture and use temporary directories so tests do not depend on real call recordings. Verify that filenames, metadata, source paths, labels, and timestamps never leak into the reviewer ZIP. These are not covered comprehensively yet.
+
+#### 4. Validate the vocal-uncertainty model in-domain
+
+The `train_voice_uncertainty.py` baseline uses hand-computed tabular acoustic features from `data-all.sav` and listener ratings. Its speaker-held-out validation is preferable to a random row split, but the source is lab speech, not earnings calls. It is a starting baseline, not a deployable model. Compare a simple mean/rater-consensus baseline, regularized linear models, and tree models using grouped splits by both speaker and call where possible. Keep all clips from the same speaker/call on only one side of a split. Report MAE, calibration, confidence intervals, and performance by speaker, call, audio quality, and speaking context. Freeze the feature list and split before reviewing the holdout.
+
+Do not train against stock returns or whether a stock went up/down as a substitute for vocal uncertainty labels. If the eventual research question is whether vocal uncertainty relates to returns, run that as a separate, preregistered, time-based research evaluation after the voice measure is validated. Define the event window and controls, avoid leakage, and report null and negative findings.
+
+#### 5. Improve audio/transcript alignment and speaker attribution
+
+Current historical audio mostly has Whisper transcripts without verified participant identities. Add an optional diarization provider behind the existing provider boundary, preserve per-segment uncertainty, and compare diarization with transcript speaker labels on manually checked samples. Build an alignment review UI or export that lets a human confirm the speaker and word-time mapping. Track transcription confidence, speaker confidence, acoustic-feature quality, and voice-model uncertainty separately. Do not use low-confidence or misaligned segments in executive baselines.
+
+#### 6. Revisit signal methodology only after labels are ready
+
+Define the target precisely (listener-perceived uncertainty in a bounded clip, or change relative to an executive baseline). Decide whether aggregation is by turn, call section, executive, or full call. Establish minimum sample/history rules, missingness handling, and confidence calculations in configuration. Compare against transparent baselines and conduct speaker-held-out and call-held-out evaluation. Keep transcript-content features and acoustic delivery features separate. Do not emit a positive/neutral/negative company direction until the feature is calibrated and the direction is validated; keep human review required.
+
+#### 7. Complete data lineage and research validation
+
+The historical return evaluator is implemented, but no returns CSV is bundled and no predictive result is established. Source licensing and retrieval timestamps need review for every provider. Add a reproducible run manifest that snapshots code commit, dependency versions, config hash, source content hashes, model versions, and baseline call IDs. Implement one-command replay from stored inputs. Add a database migration framework before evolving the schema. Keep future returns confined to offline evaluation.
+
+### Suggested ownership split
+
+These workstreams can proceed independently once the team agrees on the annotation protocol:
+
+| Workstream | Deliverable | Depends on |
+| --- | --- | --- |
+| Annotation operations | Protocol, reviewer roster, first multi-rater batch, agreement report | Organizer UI and shared approved file location |
+| UI and upload polish | Metadata, waveform selection, saved drafts, batch history | Existing local FastAPI app |
+| Model evaluation | Speaker/call-held-out baselines and error analysis | Merged human ratings and authorized `data-all.sav` access |
+| Transcription/diarization | Verified speaker/time segments on a sample of calls | Local call audio and manual validation |
+| Research validation | Leakage-safe return dataset and evaluation plan | Stable signal definition and permitted market data |
+| Platform readiness | Auth, migrations, storage policy, deployment controls | Product decision to move beyond a trusted local workflow |
+
+### Contribution and handoff checklist
+
+1. From `earnings-call-signal/`, create a virtual environment and install `requirements.txt`; install `.[api]` for the dashboard and `.[research]` for training/evaluation extras.
+2. Use a copy of the database and working data for experiments. `data/processed/`, `data/outputs/`, `.env`, source recordings, transcript PDFs, annotation private keys, and model artifacts should remain local or in approved private storage; do not force-add them to Git.
+3. Before changing the signal, write down the target label, grouping/split strategy, exclusions, and metrics. Keep experiments reproducible and report negative results.
+4. Add focused tests alongside new behavior, then run the suite with `python -m pytest -q` before submitting a PR. Existing fixture tests require no API keys; Whisper model downloads and provider integrations are optional.
+5. In the PR description, state what changed, commands run, data used, known limitations, and whether the change affects existing stored records. Never claim predictive performance from the current small/retrospective sample.
