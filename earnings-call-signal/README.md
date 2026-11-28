@@ -100,7 +100,7 @@ Podscan's public Q2 transcript is still marked as processing, so `import_podscan
 
 The initial retrospective NVIDIA composite (score -0.049) was superseded after review because the acoustic deviation measure was not a valid vocal-uncertainty score and transcript-content features conflicted with the voice-only scope. The current output is **unavailable / needs more evidence**; the legacy composite is retained only as an explicitly unvalidated diagnostic. The current artifact is `data/outputs/nvda-fy2027q3-20261117_signal_c079fff5-b2c.json`. The report warns that source material was collected after the target call. The corrected transcript has no audio timestamps. No directional or predictive conclusion should be drawn.
 
-An early baseline-JSON aggregation experiment is preserved as `scripts/generate_signal_from_baseline_json_experimental.py`. It can emit bullish/neutral/bearish research labels from linguistic z-scores, but it is **not calibrated or approved as the project signal**, is disconnected from the review dashboard, and must not be treated as an investment recommendation. The database-backed `scripts/generate_signal.py` remains gated and records an unavailable result until voice-only uncertainty is validated.
+The database-backed `scripts/generate_signal.py` remains gated and records an unavailable result until voice-only uncertainty is validated.
 
 ### Phase 7 validation, review, and dashboard
 
