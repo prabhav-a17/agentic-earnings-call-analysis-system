@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import statistics
+import subprocess
 from urllib.parse import quote_plus, urlparse
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -232,6 +233,7 @@ def rule_select(card: dict, max_calls: int) -> list[dict]:
 def validate_selection(card: dict, selections: list, max_calls: int) -> tuple[list[dict], list[dict]]:
     by_url = {episode["url"]: episode for episode in card["episodes"]}
     accepted, rejected, seen = [], [], set()
+    dated = [(fiscal_quarter(episode["title"]), episode["published"]) for episode in card["episodes"]]
     for selection in selections if isinstance(selections, list) else []:
         selection = selection if isinstance(selection, dict) else {}
         url = str(selection.get("url", ""))
@@ -247,7 +249,9 @@ def validate_selection(card: dict, selections: list, max_calls: int) -> tuple[li
         seen.add(url)
         stated = str(selection.get("fiscal_quarter", "")).strip().upper()
         quarter = stated if _NORMALIZED.fullmatch(stated) else fiscal_quarter(stated) or fiscal_quarter(episode["title"])
-        accepted.append({**episode, "fiscal_quarter": quarter or "unknown",
+        anomaly = bool(quarter) and any(other and other < quarter and published > episode["published"]
+                                        for other, published in dated)
+        accepted.append({**episode, "fiscal_quarter": quarter or "unknown", "date_anomaly": anomaly,
                          "reason": str(selection.get("reason", ""))[:500],
                          "feed_url": card["feed_url"], "feed_title": card["title"],
                          "feed_publisher": card["publisher"]})
@@ -275,7 +279,9 @@ class FeedSearch:
                 raise ValueError(f"unknown tool {name}")
             result, summary = handler(payload)
         except Exception as exc:
-            result, summary = {"error": str(exc)[:300]}, f"error: {str(exc)[:300]}"
+            message = (f"download failed (curl exit {exc.returncode})"
+                       if isinstance(exc, subprocess.CalledProcessError) else str(exc)[:300])
+            result, summary = {"error": message}, f"error: {message}"
         self.steps.append({"step": self.calls, "tool": name, "input": payload, "result": summary})
         return result, self.finished or self.calls >= MAX_TOOL_CALLS
 
@@ -430,7 +436,7 @@ def _ensure_call(sessions, ticker: str, company: str, call_id: str, episode: dic
         if db.get(EarningsCall, call_id) is None:
             db.add(EarningsCall(id=call_id, company_id=ticker.lower(), fiscal_quarter=episode["fiscal_quarter"],
                                 call_date=datetime.fromisoformat(episode["published"]), workflow_state="discovered",
-                                data_quality_status="unreviewed"))
+                                data_quality_status="date_anomaly" if episode["date_anomaly"] else "unreviewed"))
 
 
 def _register_source(sessions, call_id, episode, path, digest, decided_by) -> str:
@@ -443,7 +449,8 @@ def _register_source(sessions, call_id, episode, path, digest, decided_by) -> st
                 id=source_id, call_id=call_id, provider_name=PROVIDER_NAME, source_url=episode["url"],
                 local_path=str(path), file_type=episode["type"] or "audio/mpeg",
                 collected_at=datetime.now(timezone.utc),
-                quality_status="rss_length_mismatch" if length_mismatch else "downloaded_unprocessed",
+                quality_status=("date_anomaly" if episode["date_anomaly"] else
+                                "rss_length_mismatch" if length_mismatch else "downloaded_unprocessed"),
                 content_hash=digest,
                 licensing_notes=(f"Public RSS enclosure from {episode['feed_url']} ('{episode['feed_title']}' by "
                                  f"{episode['feed_publisher'] or 'unknown publisher'}), found through the Apple "
@@ -456,6 +463,7 @@ def _register_source(sessions, call_id, episode, path, digest, decided_by) -> st
                                               "rss_published_at": episode["published"],
                                               "feed_length": episode["bytes"],
                                               "rss_length_mismatch": length_mismatch,
+                                              "date_anomaly": episode["date_anomaly"],
                                               "selection_reason": episode["reason"], "decided_by": decided_by}))
     return audio_id
 
@@ -468,7 +476,8 @@ def import_company(sessions: sessionmaker[Session], result: dict, raw_dir: Path,
     for index, episode in enumerate(result["selected_episodes"]):
         call_id = call_id_for(ticker, episode)
         record = {"call_id": call_id, "fiscal_quarter": episode["fiscal_quarter"], "title": episode["title"],
-                  "source_url": episode["url"], "published": episode["published"]}
+                  "source_url": episode["url"], "published": episode["published"],
+                  "date_anomaly": episode["date_anomaly"]}
         try:
             _ensure_call(sessions, ticker, result["company"], call_id, episode)
             feed = next(row for row in result["accepted_feeds"] if row["feed_url"] == episode["feed_url"])

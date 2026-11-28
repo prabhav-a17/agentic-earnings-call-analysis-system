@@ -1,4 +1,5 @@
 import json
+import subprocess
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -176,3 +177,24 @@ def test_selection_validation_rejects_unsafe_or_oversized_episodes():
     assert [row["reason"] for row in rejected] == [
         "duplicate episode", "feed lists the file as larger than 250 MB",
         "media URL must be HTTPS without credentials", "more than 1 episodes selected"]
+
+
+def test_flags_episode_whose_date_contradicts_quarter_order():
+    card = read_feed_card(GENUINE, GENUINE_URL)
+    card["episodes"][1]["published"] = "2025-11-17T13:00:00+00:00"
+    accepted, _ = validate_selection(card, [
+        {"url": episode["url"], "fiscal_quarter": "", "reason": "x"} for episode in card["episodes"]], max_calls=3)
+    assert [(episode["fiscal_quarter"], episode["date_anomaly"]) for episode in accepted] == [
+        ("FY2026Q3", False), ("FY2026Q2", True), ("FY2026Q1", False)]
+
+
+def test_curl_failure_is_reported_briefly(tmp_path):
+    class FailingFeed(FakeFetcher):
+        def download(self, url, path, maximum_bytes):
+            if url == GENUINE_URL:
+                raise subprocess.CalledProcessError(56, ["curl", "--long", "command"])
+            super().download(url, path, maximum_bytes)
+
+    result = search_company("Coca-Cola", "KO", FailingFeed(), tmp_path, max_calls=2)
+    reasons = {row["feed_url"]: row["reason"] for row in result["rejected_feeds"]}
+    assert reasons[GENUINE_URL] == "download failed (curl exit 56)"
