@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "batch_id": "batch_2deb5334b26f",
+  "annotator_code": "reviewer-66d3b063",
+  "ratings": [
+    {
+      "clip_id": "c0e19ae8b95d",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "6f8ceb593618",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "e6909b1ca5d4",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "eac06ec9f3a9",
+      "rating": 2,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "2c8d851e3dfd",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "dd17de4c3db3",
+      "rating": 2,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "23395d9d9324",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "4cc67927ef80",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "6e41ac7bef13",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "864fc0ccc383",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "4e64feef6ded",
+      "rating": 2,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "98d76c3cbda4",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "2b16356724ba",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "038289c1dd89",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "1d8b2283603b",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "a29c950ed93b",
+      "rating": 2,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "508648e45ac4",
+      "rating": 1,
+      "audio_quality": "good"
+    },
+    {
+      "clip_id": "baa577e0c410",
+      "rating": 1,
+      "audio_quality": "good"
+    }
+  ]
+}
