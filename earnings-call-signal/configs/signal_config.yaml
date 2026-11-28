@@ -29,6 +29,8 @@ models:
   transcription: mock
   diarization: transcript_labels
   linguistic: local_rules
+  llm: anthropic
+  llm_model: claude-haiku-5-5
 paths:
   data_root: data
   database_url: sqlite:///data/processed/earnings_signal.db

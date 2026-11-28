@@ -156,6 +156,30 @@ python scripts/merge_voice_annotations.py --batch-id <batch_id> \\
 
 The merger checks batch/clip IDs and rating ranges, then writes per-clip means, spread, and pairwise Spearman agreement under the private batch folder. The private `private_key.json` maps anonymous IDs back to call, turn, and transcript speaker labels; do not share it with raters. This first batch has 18 clips from one call and only three transcript-labeled voices. Audio-to-speaker identity has not been voice-verified and speech content may itself reveal context. Treat the batch as a workflow pilot, not model-training evidence.
 
+### Sourcing agent: earnings-call audio for more companies
+
+`source_earnings_calls.py` finds public podcast feeds that replay a company's own earnings calls, so the project can collect more executives than NVIDIA alone. For each ticker it:
+
+1. **Searches and judges (agent loop).** An LLM gets the goal "find genuine earnings-call replay feeds for <company>" and four tools: `search_podcasts(query)` (the free Apple Podcasts search API, no key), `read_feed(url)`, `accept_feed(url, reasoning, episodes)` and `finish(notes, rejected)`. It chooses its own queries and retries with other wording, capped at 8 tool calls per company. `read_feed` returns the feed description, publisher and the 20 newest episodes (title, date, duration, size, description), and the LLM picks up to `--max-calls` episodes (default 6) with a fiscal quarter and reason for each. It must reject AI-generated summary shows (e.g. "Beta Finch"), news or commentary podcasts, multi-company shows and feeds for other companies. `read_feed` only opens feed URLs that search returned, and feed text is treated as untrusted data.
+2. **Validates deterministically.** Code checks every chosen episode: the URL must come from that feed, use HTTPS, and not be listed above 250 MB. Episodes whose date contradicts quarter order are flagged `date_anomaly`. A feed with fewer usable episodes than requested is noted in the summary.
+3. **Downloads and checks.** Downloads reuse the Podscan importer's safeguards (`.part` file, atomic rename, 250 MB cap, SHA-256). Each call gets `Company`, `EarningsCall`, `DataSource` (provider `itunes_search_public_rss`, URL, retrieval time, hash, usage notes) and `AudioFile` rows. The existing audio checks (16 kHz mono, duration, silence, clipping) run on every file, and the measured length is checked against 20-150 minutes because many feeds publish no durations. Whisper runs only on each company's newest call unless `--transcribe-all` is given.
+
+Without `ANTHROPIC_API_KEY`, the same loop runs on deterministic rules: two fixed queries, then accept a feed only if its title names the company or ticker, at least two recent episodes are titled as quarterly earnings calls, and no summary/news marker words appear. Tests and keyless runs need no key. The model is `models.llm_model` in `configs/signal_config.yaml` (default `claude-haiku-5-5`); set `models.llm: none` to force rules.
+
+```bash
+pip install -e '.[llm]'                    # only needed for the LLM path
+export ANTHROPIC_API_KEY=...               # optional
+python scripts/source_earnings_calls.py --dry-run KO:Coca-Cola JPM:"JPMorgan Chase"
+python scripts/source_earnings_calls.py KO:Coca-Cola JPM:"JPMorgan Chase" CAT:Caterpillar \
+  JNJ:"Johnson & Johnson" WMT:Walmart CVX:Chevron
+```
+
+`--dry-run` prints candidates and decisions and writes nothing. A full run writes `data/outputs/sourcing_summary_<time>.json` with tickers tried, every agent step (tool, input, result summary), feeds found, accepted and rejected feeds with reasons and rule-check evidence, selected episodes, downloads, quality results and `usable_tickers`. Accepted feed snapshots go to `data/raw/sourcing/feeds/` and audio to `data/raw/sourcing/audio/<ticker>/`; all are ignored by Git.
+
+`AgentRun.call_id` must point to a real `EarningsCall`, and no placeholder calls are created. Search, feed-reading and judgement steps for feeds without an imported call are therefore recorded **only in the summary JSON**. Each imported call gets AgentRuns for its feed judgement, every download attempt (including failures and retries, bounded by `processing.max_retries`), the quality check and transcription.
+
+Limitations: feed availability varies by company and over time (for example, no genuine Exxon Mobil feed was found, and Delta returned only multi-company or summary shows). The Castify feeds found so far list about the 8 most recent calls and publish no durations or sizes. Fiscal quarters come from episode titles, and publication dates are not verified call times. Rights stay with each publisher: check licensing and usage terms before any use beyond a local research copy. LLM and rule judgements can be wrong, so review the summary before using the audio. Speaker identity is still unverified.
+
 ## Architecture and project layout
 
 ```text
