@@ -44,11 +44,30 @@ def _validate_media(url: str, guid: str) -> None:
         raise ValueError(f"untrusted media URL for episode {guid}")
 
 
+def parse_safe_xml(feed: bytes, maximum_bytes: int = 2_000_000) -> ET.Element:
+    if len(feed) > maximum_bytes or b"<!DOCTYPE" in feed.upper() or b"<!ENTITY" in feed.upper():
+        raise ValueError("RSS feed is too large or contains XML entities")
+    return ET.fromstring(feed)
+
+
+def download_capped(fetcher, url: str, path: Path, maximum_bytes: int) -> tuple[bool, str]:
+    existed = path.exists()
+    if not existed:
+        temporary = path.with_suffix(".part")
+        fetcher.download(url, temporary, maximum_bytes)
+        if temporary.stat().st_size > maximum_bytes:
+            raise ValueError(f"episode exceeds download limit: {path.stem}")
+        temporary.replace(path)
+    if path.stat().st_size > maximum_bytes:
+        raise ValueError(f"episode exceeds download limit: {path.stem}")
+    with path.open("rb") as stream:
+        digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+    return existed, digest
+
+
 def discover_episodes(feed: bytes, before: datetime) -> list[Episode]:
     """Only exact NVIDIA call titles and the linked Castify media are admitted."""
-    if len(feed) > 2_000_000 or b"<!DOCTYPE" in feed.upper() or b"<!ENTITY" in feed.upper():
-        raise ValueError("RSS feed is too large or contains XML entities")
-    root = ET.fromstring(feed)
+    root = parse_safe_xml(feed)
     title = root.findtext("./channel/title", default="").strip()
     if title != "NVIDIA Corp Earnings Call Podcast ($NVDA)":
         raise ValueError("feed is not the expected NVIDIA podcast")
@@ -139,18 +158,8 @@ def import_episodes(
     for episode in episodes:
         _validate_media(episode.media_url, episode.guid)
         path = raw_dir / f"{episode.guid}.mp3"
-        existed = path.exists()
-        if not existed:
-            temporary = raw_dir / f"{episode.guid}.part"
-            fetcher.download(episode.media_url, temporary, maximum_file_bytes)
-            if temporary.stat().st_size > maximum_file_bytes:
-                raise ValueError(f"episode exceeds download limit: {episode.guid}")
-            temporary.replace(path)
-        if path.stat().st_size > maximum_file_bytes:
-            raise ValueError(f"episode exceeds download limit: {episode.guid}")
+        existed, digest = download_capped(fetcher, episode.media_url, path, maximum_file_bytes)
         length_mismatch = episode.feed_length is not None and path.stat().st_size != episode.feed_length
-        with path.open("rb") as stream:
-            digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
         source_id = stable_id("podscan_source", episode.guid, digest)
         audio_id = stable_id("podscan_audio", episode.guid, digest)
         with sessions.begin() as db:
