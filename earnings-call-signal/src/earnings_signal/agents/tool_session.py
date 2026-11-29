@@ -1,6 +1,18 @@
 """Shared bookkeeping for capped LLM tool loops: budget, dispatch, error capture, and step logs."""
 
 from collections import Counter
+import json
+
+
+def as_list(value, name: str) -> list:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError(f"{name} must be an array of objects, not text") from None
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be an array of objects")
+    return value
 
 
 class ToolSession:

@@ -1,5 +1,7 @@
+import json
+
 from earnings_signal.agents.qa_labeling import (
-    MAX_TOOL_CALLS, UNIDENTIFIED, build_intervals, find_qa_start, label_call, parse_chapters,
+    MAX_TOOL_CALLS, UNIDENTIFIED, ReplayLLM, build_intervals, find_qa_start, label_call, parse_chapters,
     parse_participants, review_markdown, rule_labels,
 )
 from earnings_signal.schemas import TranscriptSegmentSchema
@@ -198,5 +200,54 @@ def test_review_markdown_lists_intervals_with_escaped_text():
         "start_time": 212.0, "end_time": 230.0, "speaker_code": "voice_1", "speaker_label": "Maria Gomez",
         "confidence": 0.35, "method": "rules", "first_line": "a | b", "last_line": "end"}])
     text = review_markdown(result)
-    assert "chapter_marker" in text and "not available (rules only)" in text
-    assert "| 1 | voice_1 | Maria Gomez | 3:32.0 | 3:50.0 | 18 | 0.35 | rules | a / b | end |  |" in text
+    assert "chapter_marker" in text and "not available (no LLM labels)" in text
+    assert "| 1 |  | voice_1 | Maria Gomez | 3:32.0 | 3:50.0 | 18 | 0.35 | rules | a / b | end |  |" in text
+    assert "Hand-check first (contain role or speaker disagreements): none" in text
+
+
+def test_string_labels_are_parsed_and_first_words_guard_against_index_offsets():
+    labels = [{"index": 6, "role": "executive", "speaker": "Maria Gomez", "confidence": 0.9, "evidence": "a",
+               "first_words": "Thanks, Dana. We"},
+              {"index": 7, "role": "executive", "speaker": "Maria Gomez", "confidence": 0.9, "evidence": "b",
+               "first_words": "Thanks, Dana. We"}]
+    llm = ScriptedLLM([("label_segments", {"labels": json.dumps(labels)}),
+                       ("label_segments", {"labels": "not json"}),
+                       ("finish", {"notes": ""})])
+    result = label_call(segments(), DESCRIPTION, "Example Co", "EXM", llm)
+    by_index = {row["index"]: row for row in result["segments"]}
+    assert by_index[6]["method"] == "llm:fake-llm" and by_index[6]["index_check"] == "matched"
+    assert by_index[7]["method"] == "rules"
+    assert [row["reason"] for row in result["rejected_labels"]] == ["first_words do not match the segment"]
+    assert result["steps"][1]["result"] == "error: labels must be an array of objects, not text"
+
+
+def test_agreement_filter_and_review_flags():
+    people = parse_participants(DESCRIPTION, parse_chapters(DESCRIPTION))
+    rows = [{"index": index, "segment_id": f"s{index}", "start_time": index * 5.0, "end_time": index * 5.0 + 5,
+             "text": f"answer {index}", "role": "executive", "speaker": "Maria Gomez", "confidence": 0.8,
+             "method": "llm:x", "rule_role": rule, "rule_speaker": rule_speaker}
+            for index, (rule, rule_speaker) in enumerate([
+                ("executive", UNIDENTIFIED), ("executive", UNIDENTIFIED), ("executive", "John Park"),
+                ("mixed", None), ("executive", UNIDENTIFIED), ("executive", UNIDENTIFIED),
+                ("executive", UNIDENTIFIED)])]
+    agreed = build_intervals(rows, people, duration=100, edge_segments=0)
+    assert [(row["start_time"], row["end_time"]) for row in agreed] == [(1.0, 14.0), (21.0, 34.0)]
+    assert [row["speaker_disagreements"] for row in agreed] == [1, 0]
+    loose = build_intervals(rows, people, duration=100, edge_segments=0, require_agreement=False)
+    assert [(row["start_time"], row["end_time"], row["role_disagreements"]) for row in loose] == [(1.0, 34.0, 1)]
+    result = label_call(segments(), DESCRIPTION, "Example Co", "EXM")
+    result.update(call_id="exm-1", company="Example Co", intervals=loose, settings={"require_agreement": False})
+    text = review_markdown(result)
+    assert "Hand-check first (contain role or speaker disagreements): #1" in text
+    assert "| 1 | CHECK roles:1 speakers:1 |" in text and "both say executive: no" in text
+
+
+def test_replay_reruns_recorded_tool_calls_through_current_validation():
+    recorded = {"decided_by": "llm:claude-haiku-5-5", "steps": [
+        {"tool": "label_segments", "input": {"labels": json.dumps([
+            {"index": 6, "role": "executive", "speaker": "Gomez", "confidence": 0.9, "evidence": "x"}])}},
+        {"tool": "finish", "input": {"notes": "done"}}]}
+    result = label_call(segments(), DESCRIPTION, "Example Co", "EXM", ReplayLLM(recorded))
+    assert result["decided_by"] == "llm:claude-haiku-5-5+replay"
+    row = next(row for row in result["segments"] if row["index"] == 6)
+    assert row["speaker"] == "Maria Gomez" and row["index_check"] == "not_provided"

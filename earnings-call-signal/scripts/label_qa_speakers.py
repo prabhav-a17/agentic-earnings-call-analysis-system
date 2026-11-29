@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sqlalchemy import select
 
-from earnings_signal.agents.qa_labeling import review_markdown, run_labeling
+from earnings_signal.agents.qa_labeling import ReplayLLM, review_markdown, run_labeling
 from earnings_signal.agents.sourcing import PROVIDER_NAME
 from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
@@ -41,6 +41,10 @@ def main() -> None:
     parser.add_argument("--trim-seconds", type=float, default=1.0, help="Trimmed from both ends of each interval")
     parser.add_argument("--edge-segments", type=int, default=1,
                         help="Whisper segments dropped at each end of an executive run (they often straddle speakers)")
+    parser.add_argument("--allow-disagreement", action="store_true",
+                        help="Let intervals use LLM-executive segments the rules label differently")
+    parser.add_argument("--replay", action="store_true",
+                        help="Re-validate the LLM tool calls recorded in each call's existing labels file (no API call)")
     parser.add_argument("--dry-run", action="store_true", help="Print results; write no files or AgentRuns")
     args = parser.parse_args()
     if not args.call_id and not args.ticker:
@@ -57,16 +61,23 @@ def main() -> None:
     calls = args.call_id + [newest_transcribed_call(sessions, ticker, processed) for ticker in args.ticker]
     run_token = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     for call_id in calls:
-        print(f"[{call_id}] labeling ({'LLM ' + llm.model_version if llm else 'rules'})", flush=True)
-        result = run_labeling(sessions, call_id, processed, ROOT / "data/raw/sourcing/feeds", llm, run_token,
+        agent = llm
+        if args.replay:
+            previous = processed / f"{call_id}_qa_labels_v1.json"
+            if not previous.is_file():
+                raise FileNotFoundError(f"nothing to replay: {previous}")
+            agent = ReplayLLM(json.loads(previous.read_text(encoding="utf-8")))
+        print(f"[{call_id}] labeling ({'LLM ' + agent.model_version if agent else 'rules'})", flush=True)
+        result = run_labeling(sessions, call_id, processed, ROOT / "data/raw/sourcing/feeds", agent, run_token,
                               args.min_seconds, args.trim_seconds, record=not args.dry_run,
-                              edge_segments=args.edge_segments)
+                              edge_segments=args.edge_segments, require_agreement=not args.allow_disagreement)
         roles = {}
         for row in result["segments"]:
             roles[row["role"]] = roles.get(row["role"], 0) + 1
         line = {"call_id": call_id, "status": result["status"], "decided_by": result["decided_by"],
                 "qa_start": {key: (result["qa_start"] or {}).get(key) for key in ("method", "time", "segment_index")},
                 "tool_calls": result["tool_calls"], "segment_roles": roles, "agreement": result["agreement"],
+                "rejected_labels": len(result["rejected_labels"]),
                 "intervals": len(result["intervals"]),
                 "interval_seconds": round(sum(row["end_time"] - row["start_time"] for row in result["intervals"]), 1)}
         if not args.dry_run:

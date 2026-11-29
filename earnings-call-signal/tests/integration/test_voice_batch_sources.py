@@ -35,11 +35,25 @@ def tone(path: Path, seconds: int = 120) -> Path:
     return path
 
 
-def labels_file(tmp_path, call_id, company, intervals):
+def labels_file(tmp_path, call_id, company, intervals, disagree=()):
+    rows = []
+    for row in intervals:
+        start = row["start_time"]
+        while start + 5 <= row["end_time"]:
+            index = len(rows)
+            rows.append({"index": index, "segment_id": f"s{index}", "start_time": start, "end_time": start + 5,
+                         "text": "answer", "role": "executive", "speaker": row["speaker_label"],
+                         "confidence": row["confidence"], "method": row["method"],
+                         "rule_role": "mixed" if start in disagree else "executive", "rule_speaker": None})
+            start += 5
+        rows.append({"index": len(rows), "segment_id": f"gap{len(rows)}", "start_time": start, "end_time": start + 1,
+                     "text": "next question", "role": "operator", "speaker": None, "confidence": 0.7,
+                     "method": "rules", "rule_role": "operator", "rule_speaker": None})
     path = tmp_path / f"{call_id}_qa_labels_v1.json"
     path.write_text(json.dumps({"call_id": call_id, "company": company, "ticker": company[:3].upper(),
                                 "audio_path": str(tone(tmp_path / f"{call_id}.wav")), "duration_seconds": 120,
-                                "intervals": intervals}))
+                                "settings": {"min_seconds": 8.0, "trim_seconds": 0.0, "edge_segments": 0},
+                                "segments": rows, "participants": [], "intervals": intervals}))
     return str(path)
 
 
@@ -106,3 +120,21 @@ def test_qa_only_keeps_management_answers_from_transcript_path(tmp_path, monkeyp
     assert {clip["segment_type"] for clip in private["clip_key"].values()} == types
     assert private["source_call_id"] == "nvda-q3"
     assert len(private["clip_key"]) == count
+
+
+def test_batches_use_only_agreed_segments_unless_allowed(tmp_path, monkeypatch):
+    module = load_script(tmp_path, monkeypatch)
+    nee = labels_file(tmp_path, "nee-q3", "NextEra Energy", [interval(0, 40, "voice_1", "John", "llm:x")],
+                      disagree={10, 15, 20, 25})
+    _, private = run(module, monkeypatch, ["--intervals-file", nee, "--clips-per-speaker", "10"])
+    assert all(clip["end_time"] <= 10 or clip["start_time"] >= 30 for clip in private["clip_key"].values())
+    assert len(private["clip_key"]) == 2
+
+
+def test_allow_disagreement_uses_file_intervals(tmp_path, monkeypatch):
+    module = load_script(tmp_path, monkeypatch)
+    nee = labels_file(tmp_path, "nee-q3", "NextEra Energy", [interval(0, 40, "voice_1", "John", "llm:x")],
+                      disagree={10, 15, 20, 25})
+    _, private = run(module, monkeypatch, ["--intervals-file", nee, "--clips-per-speaker", "10",
+                                           "--allow-disagreement"])
+    assert len(private["clip_key"]) == 5

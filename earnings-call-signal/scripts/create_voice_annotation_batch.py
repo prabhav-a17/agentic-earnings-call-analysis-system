@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sqlalchemy import select
 
+from earnings_signal.agents.qa_labeling import build_intervals
 from earnings_signal.audio.processing import extract_clip
 from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
@@ -69,7 +70,18 @@ def transcript_spans(call_id: str, clip_seconds: float, qa_only: bool) -> dict:
     return spans_by_speaker
 
 
-def interval_spans(paths: list[str], clip_seconds: float) -> dict:
+def agreed_intervals(labels: dict) -> list[dict]:
+    if not labels.get("segments"):
+        raise ValueError(f"{labels.get('call_id')}: labels file has no segments to check agreement; "
+                         "rerun label_qa_speakers.py or pass --allow-disagreement")
+    settings = labels.get("settings", {})
+    return build_intervals(labels.get("segments", []), labels.get("participants", []),
+                           float(labels.get("duration_seconds") or 0), settings.get("min_seconds", 8.0),
+                           settings.get("trim_seconds", 1.0), edge_segments=settings.get("edge_segments", 1),
+                           require_agreement=True)
+
+
+def interval_spans(paths: list[str], clip_seconds: float, require_agreement: bool = True) -> dict:
     spans_by_speaker = defaultdict(list)
     for path in paths:
         labels = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -77,7 +89,8 @@ def interval_spans(paths: list[str], clip_seconds: float) -> dict:
         if not audio.is_file():
             raise FileNotFoundError(f"standardized WAV not found for {labels.get('call_id')}: {audio}")
         duration = float(labels.get("duration_seconds") or 0)
-        for interval in labels.get("intervals", []):
+        intervals = agreed_intervals(labels) if require_agreement else labels.get("intervals", [])
+        for interval in intervals:
             start, end = float(interval["start_time"]), min(float(interval["end_time"]), duration)
             if end - start < clip_seconds:
                 continue
@@ -98,6 +111,8 @@ def main() -> None:
                         help="Q&A labels JSON from label_qa_speakers.py (repeatable; mixes calls in one batch)")
     parser.add_argument("--qa-only", action="store_true",
                         help="Transcript path only: use management_answer segments, not prepared_remarks")
+    parser.add_argument("--allow-disagreement", action="store_true",
+                        help="Use the labels file's intervals as written, even where LLM and rules disagree")
     parser.add_argument("--clips-per-speaker", type=int, default=6)
     parser.add_argument("--clip-seconds", type=float, default=8.0)
     parser.add_argument("--seed", type=int, default=20261127)
@@ -107,7 +122,7 @@ def main() -> None:
     if args.intervals_file and args.qa_only:
         parser.error("--qa-only applies to the transcript path; intervals files are already Q&A-only")
     if args.intervals_file:
-        spans_by_speaker = interval_spans(args.intervals_file, args.clip_seconds)
+        spans_by_speaker = interval_spans(args.intervals_file, args.clip_seconds, not args.allow_disagreement)
         if not spans_by_speaker:
             raise ValueError("no executive-answer intervals long enough for a clip were found")
     else:

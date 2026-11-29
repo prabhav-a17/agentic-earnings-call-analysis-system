@@ -13,7 +13,7 @@ from urllib.parse import quote_plus, urlparse
 from sqlalchemy.orm import Session, sessionmaker
 
 from earnings_signal.agents.podscan_import import download_capped, parse_safe_xml
-from earnings_signal.agents.tool_session import ToolSession
+from earnings_signal.agents.tool_session import ToolSession, as_list
 from earnings_signal.audio.pipeline import process_registered_audio
 from earnings_signal.models import AgentRun, AudioFile, Company, DataSource, EarningsCall
 from earnings_signal.models.ids import stable_id
@@ -321,7 +321,8 @@ class FeedSearch(ToolSession):
         if any(row["feed_url"] == url for row in self.accepted):
             raise ValueError("feed already accepted")
         remaining = self.max_calls - sum(len(row["episodes"]) for row in self.accepted)
-        episodes, invalid = validate_selection(self.cards[url], payload.get("episodes", []), max(remaining, 0))
+        selections = as_list(payload.get("episodes", []), "episodes")
+        episodes, invalid = validate_selection(self.cards[url], selections, max(remaining, 0))
         card = self.cards[url]
         self.accepted.append({"feed_url": url, "title": card["title"], "publisher": card["publisher"],
                               "reasoning": str(payload.get("reasoning", ""))[:2000],
