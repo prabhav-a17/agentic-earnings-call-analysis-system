@@ -210,7 +210,7 @@ def test_string_labels_are_parsed_and_first_words_guard_against_index_offsets():
                "first_words": "Thanks, Dana. We"},
               {"index": 7, "role": "executive", "speaker": "Maria Gomez", "confidence": 0.9, "evidence": "b",
                "first_words": "Thanks, Dana. We"}]
-    llm = ScriptedLLM([("label_segments", {"labels": json.dumps(labels)}),
+    llm = ScriptedLLM([("label_segments", {"labels": json.dumps(labels) + "}]"}),
                        ("label_segments", {"labels": "not json"}),
                        ("finish", {"notes": ""})])
     result = label_call(segments(), DESCRIPTION, "Example Co", "EXM", llm)

@@ -7,7 +7,7 @@ import json
 def as_list(value, name: str) -> list:
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = json.JSONDecoder().raw_decode(value.strip())[0]
         except ValueError:
             raise ValueError(f"{name} must be an array of objects, not text") from None
     if not isinstance(value, list):
