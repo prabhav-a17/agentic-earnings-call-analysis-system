@@ -106,6 +106,27 @@ class TranscriptionResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class DiarizedTurn(BaseModel):
+    start_time: float = Field(ge=0)
+    end_time: float = Field(gt=0)
+    speaker_label: str = Field(min_length=1)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def check_times(self):
+        if self.end_time <= self.start_time:
+            raise ValueError("diarized turn end_time must be after start_time")
+        return self
+
+
+class DiarizationResult(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    provider: str
+    model_version: str
+    turns: list[DiarizedTurn]
+    warnings: list[str] = Field(default_factory=list)
+
+
 class TextEvidence(BaseModel):
     text: str = Field(min_length=1)
     char_start: int = Field(ge=0)

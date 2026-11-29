@@ -7,6 +7,15 @@ from statistics import mean
 from earnings_signal.models import ContradictionFlag, EvidenceSpan, HistoricalBaseline
 
 
+BLOCKED_BASELINE_FLAGS = {"role_changed", "speaker_identity_unverified",
+                          "audio_quality_changed", "retrospective_source"}
+
+
+def baseline_quality_allows_zscore(quality_flag: str | None) -> bool:
+    """Only compare an executive with prior behavior when provenance is sound."""
+    return quality_flag not in BLOCKED_BASELINE_FLAGS
+
+
 def build_signal(baseline_rows: list[dict], contradiction_scores: list[float],
                  evidence_rows: list[dict], weights: dict[str, float],
                  positive_threshold: float, negative_threshold: float,

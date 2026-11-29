@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from earnings_signal.agents.linguistic import assess_answer, detect_potential_inconsistencies
-from earnings_signal.features.acoustic import extract_turn_features
+from earnings_signal.features.acoustic import extract_annotation_clip_features, extract_turn_features
 from earnings_signal.schemas import TranscriptSegmentSchema
 from earnings_signal.validation.evidence import verify_evidence_span
 
@@ -64,3 +64,17 @@ def test_acoustic_features_and_invalid_timestamps(tmp_path):
     bad = turn("bad", "unknown", "Out of bounds", "unknown", 2, 5)
     invalid = extract_turn_features(audio, bad)
     assert all(item.value is None and item.quality_flag == "timestamp_invalid" for item in invalid.values())
+
+
+def test_annotation_clip_features_are_audio_only(tmp_path):
+    rate = 16000
+    tone = (np.sin(np.arange(rate * 2) * 2 * np.pi * 220 / rate) * 7000).astype("<i2")
+    audio = tmp_path / "rated_clip.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(rate); wav.writeframes(tone.tobytes())
+    features = extract_annotation_clip_features(audio)
+    assert features["duration_seconds"] == pytest.approx(2.0)
+    assert features["pitch_mean"] == pytest.approx(220, abs=20)
+    assert features["rms_energy"] > 0
+    assert "speaking_rate" not in features
+    assert "words_per_minute" not in features

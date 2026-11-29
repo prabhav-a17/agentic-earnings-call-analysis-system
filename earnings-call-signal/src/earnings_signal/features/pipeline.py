@@ -13,9 +13,11 @@ from earnings_signal.features.alignment import align_turns_to_transcription
 from earnings_signal.models import (
     AcousticFeature, AgentRun, AnalystQuestion, AudioFile, ContradictionFlag,
     EvidenceSpan, LinguisticFeature, ManagementAnswer, Transcript, TranscriptSegment, ValidationResult,
+    Speaker,
 )
 from earnings_signal.models.ids import stable_id
-from earnings_signal.schemas import TranscriptSegmentSchema, TranscriptionResult
+from earnings_signal.providers.interfaces import DiarizationProvider
+from earnings_signal.schemas import DiarizationResult, TranscriptSegmentSchema, TranscriptionResult
 from earnings_signal.validation.evidence import verify_evidence_span
 
 
@@ -64,10 +66,20 @@ def persist_transcription(
                               original_text=result.model_dump_json(), format="whisper_json",
                               transcription_confidence=result.transcription_confidence))
             for index, segment in enumerate(result.segments):
+                if segment.speaker_id:
+                    existing_speaker = db.get(Speaker, segment.speaker_id)
+                    if existing_speaker is None:
+                        db.add(Speaker(id=segment.speaker_id, call_id=call_id,
+                                       name=segment.speaker_name,
+                                       role=segment.speaker_role or "unknown",
+                                       identity_confidence=None))
+                    elif existing_speaker.call_id != call_id:
+                        raise ValueError("transcription speaker belongs to a different call")
                 db.add(TranscriptSegment(
                     id=stable_id("whisper_db_segment", transcript_id, str(index)),
-                    call_id=call_id, transcript_id=transcript_id, speaker_id=None,
-                    speaker_name=None, speaker_role="unknown", segment_type="unknown",
+                    call_id=call_id, transcript_id=transcript_id, speaker_id=segment.speaker_id,
+                    speaker_name=segment.speaker_name,
+                    speaker_role=segment.speaker_role or "unknown", segment_type=segment.segment_type,
                     start_time=segment.start_time, end_time=segment.end_time,
                     text=segment.text, source=segment.source, confidence=segment.confidence,
                     sequence_number=index,
@@ -297,3 +309,78 @@ def run_feature_pipeline(
             "evidence_spans": count(EvidenceSpan),
             "potential_inconsistencies": count(ContradictionFlag),
         }
+
+
+def run_audio_only_feature_pipeline(
+    sessions: sessionmaker[Session], call_id: str, audio_id: str,
+    audio_path: str | Path, transcription: TranscriptionResult,
+    audio_source_status: str, diarization_provider: DiarizationProvider | None = None,
+) -> dict[str, object]:
+    """Persist a sourced-call transcription and extract timed acoustic features.
+
+    This path is for calls that do not yet have an independently sourced and
+    speaker-labeled transcript. Optional diarization adds anonymous voice
+    clusters only; role and person identity remain unknown. Linguistic and
+    contradiction analysis are not run on this audio-only path.
+    """
+    diarization_result = None
+    diarization_summary = {"assigned_segments": 0,
+                           "unassigned_segments": len(transcription.segments),
+                           "speaker_status": "unknown_without_diarization",
+                           "warnings": []}
+    failure_message = None
+    if diarization_provider is not None:
+        try:
+            diarization_result = diarization_provider.diarize(audio_path)
+            from earnings_signal.diarization.assignment import assign_diarized_speakers
+            assigned, diarization_summary = assign_diarized_speakers(
+                call_id, transcription.segments, diarization_result)
+            transcription = transcription.model_copy(update={
+                "mode": f"{transcription.mode}+diarized",
+                "segments": assigned,
+                "warnings": list(transcription.warnings) + list(diarization_result.warnings),
+            })
+        except Exception as exc:
+            failure_message = str(exc)[:500]
+    transcript_id, segments = persist_transcription(sessions, call_id, audio_id, transcription)
+    if diarization_provider is not None:
+        _record_diarization_run(sessions, call_id, audio_id, transcript_id,
+                                diarization_result, segments, failure_message)
+    _run_acoustic(sessions, call_id, audio_id, transcript_id, segments,
+                  Path(audio_path), audio_source_status)
+    with sessions() as db:
+        return {
+            "transcript_id": transcript_id,
+            "transcription_segments": len(segments),
+            "acoustic_features": db.scalar(select(func.count()).select_from(AcousticFeature).where(
+                AcousticFeature.call_id == call_id, AcousticFeature.audio_file_id == audio_id)) or 0,
+            "speaker_status": diarization_summary["speaker_status"],
+            "diarization_assigned_segments": diarization_summary["assigned_segments"],
+            "warnings": list(transcription.warnings) + list(diarization_summary["warnings"]) + (
+                ["diarization_failed_speakers_left_unknown"] if failure_message else []) + [
+                "audio_only_path_no_linguistic_features",
+                "speaker_identity_not_verified"],
+            "diarization_error": failure_message,
+        }
+
+
+def _record_diarization_run(sessions, call_id, audio_id, transcript_id,
+                            result: DiarizationResult | None,
+                            segments: list[TranscriptSegmentSchema], error: str | None) -> None:
+    provider = result.provider if result else "configured_diarization_provider"
+    model_version = result.model_version if result else "unknown"
+    run_id = stable_id("agent_run", call_id, audio_id, transcript_id,
+                       provider, model_version, "diarization_v1")
+    with sessions.begin() as db:
+        if db.get(AgentRun, run_id) is not None:
+            return
+        now = datetime.now(timezone.utc)
+        db.add(AgentRun(
+            id=run_id, call_id=call_id, agent_name="speaker_diarization",
+            model_version=model_version, code_version="diarization_v1",
+            started_at=now, ended_at=now,
+            status="failed" if error else "completed", attempt=1,
+            input_refs=[audio_id, transcript_id],
+            output_refs=[segment.id for segment in segments if segment.speaker_id],
+            confidence=None, error_message=error,
+        ))

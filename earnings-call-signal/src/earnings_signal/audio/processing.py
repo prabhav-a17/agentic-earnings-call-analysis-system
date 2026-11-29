@@ -78,6 +78,27 @@ def inspect_wav(
     )
 
 
+def waveform_peaks(path: str | Path, maximum_points: int = 2000) -> dict:
+    """Return compact per-window extrema for a timeline without loading the full call."""
+    if maximum_points < 1:
+        raise ValueError("maximum_points must be positive")
+    with _open_pcm(path) as wav:
+        sample_rate, channels, frame_count = wav.getframerate(), wav.getnchannels(), wav.getnframes()
+        frames_per_point = max(1, math.ceil(frame_count / maximum_points))
+        peaks = []
+        while True:
+            frames = wav.readframes(frames_per_point)
+            if not frames:
+                break
+            values = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+            if values.size % channels:
+                raise AudioFormatError("WAV data contains an incomplete audio frame")
+            mono = values.reshape(-1, channels).mean(axis=1)
+            peaks.append([float(np.min(mono)), float(np.max(mono))])
+    return {"duration_seconds": frame_count / sample_rate,
+            "sample_rate_hz": sample_rate, "peaks": peaks}
+
+
 def _decoder() -> tuple[str, str]:
     try:
         import imageio_ffmpeg

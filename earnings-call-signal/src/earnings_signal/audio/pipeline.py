@@ -26,10 +26,12 @@ def process_registered_audio(
     plots = plot_audio_overview(standard_path, output_dir)
     with Session.begin() as db:
         record = db.get(AudioFile, audio_id)
+        source_metadata = dict(record.quality_metrics or {})
         record.duration_seconds = quality.duration_seconds
         record.sample_rate_hz = quality.sample_rate_hz
         record.channels = quality.channels
         record.quality_metrics = {
+            **source_metadata,
             **quality.model_dump(),
             "standardized_path": str(standard_path),
             "plots": plots,

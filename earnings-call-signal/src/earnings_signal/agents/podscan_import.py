@@ -173,9 +173,11 @@ def import_episodes(
                 db.add(EarningsCall(id=episode.call_id, company_id="nvda",
                                     fiscal_quarter=episode.fiscal_quarter,
                                     call_date=episode.published_at, workflow_state="downloaded",
-                                    data_quality_status="date_anomaly" if episode.date_anomaly else "unreviewed"))
+                                    data_quality_status="date_anomaly" if episode.date_anomaly else "publication_date_proxy"))
             elif episode.date_anomaly:
                 call.data_quality_status = "date_anomaly"
+            elif call.data_quality_status in {"unreviewed", "ok"}:
+                call.data_quality_status = "publication_date_proxy"
             source = db.get(DataSource, source_id)
             quality_status = ("duplicate_candidate" if episode.duplicate_quarter else
                               "date_anomaly" if episode.date_anomaly else
@@ -238,7 +240,11 @@ def run_import_agent(
             db.add(EarningsCall(id=episode.call_id, company_id="nvda",
                                 fiscal_quarter=episode.fiscal_quarter,
                                 call_date=episode.published_at, workflow_state="discovered",
-                                data_quality_status="date_anomaly" if episode.date_anomaly else "unreviewed"))
+                                data_quality_status="date_anomaly" if episode.date_anomaly else "publication_date_proxy"))
+        elif episode.date_anomaly:
+            call.data_quality_status = "date_anomaly"
+        elif call.data_quality_status in {"unreviewed", "ok"}:
+            call.data_quality_status = "publication_date_proxy"
     for attempt in range(1, max_retries + 2):
         run_id = stable_id("agent_run", "podscan_rss_import_v1", episode.guid, str(attempt))
         with sessions() as db:

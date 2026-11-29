@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from math import isfinite
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from earnings_signal.baselines.calculation import calculate_baseline
@@ -13,6 +13,7 @@ from earnings_signal.models import (AcousticFeature, AudioFile, Company, DataSou
                                     EarningsCall, HistoricalBaseline, LinguisticFeature,
                                     Speaker, Transcript, TranscriptSegment)
 from earnings_signal.models.ids import stable_id
+from earnings_signal.validation.research import assert_asof_eligible, source_available_at
 
 
 VERSION = "historical_baseline_v1"
@@ -32,6 +33,16 @@ def _average(values: list[float]) -> float | None:
     return sum(valid) / len(valid) if valid else None
 
 
+def _available_by(source_time: datetime, target_time: datetime | None) -> bool:
+    if target_time is None:
+        return True
+    try:
+        assert_asof_eligible(target_time, source_time)
+        return True
+    except ValueError:
+        return False
+
+
 def _feature_value(
     db: Session, call_id: str, speaker_id: str, kind: str, name: str,
     available_by: datetime | None, allow_retrospective_sources: bool = False,
@@ -39,24 +50,29 @@ def _feature_value(
     """Aggregate segments within a call before the call enters the history."""
     source = aliased(DataSource)
     if kind == "linguistic":
-        statement = (select(LinguisticFeature.value, source.collected_at)
+        statement = (select(LinguisticFeature.value, source.provider_name, source.collected_at,
+                            AudioFile.quality_metrics)
                      .join(TranscriptSegment, LinguisticFeature.segment_id == TranscriptSegment.id)
                      .join(Transcript, TranscriptSegment.transcript_id == Transcript.id)
                      .join(source, Transcript.data_source_id == source.id)
+                     .outerjoin(AudioFile, AudioFile.data_source_id == source.id)
                      .where(LinguisticFeature.call_id == call_id,
                             TranscriptSegment.speaker_id == speaker_id,
                             LinguisticFeature.name == name,
                             LinguisticFeature.method == "local_rules_v1",
                             LinguisticFeature.quality_flag == "heuristic_low_confidence"))
         rows = db.execute(statement).all()
-        selected = [(value, collected) for value, collected in rows
-                    if available_by is None or collected <= available_by or allow_retrospective_sources]
-        late_used = any(available_by is not None and collected > available_by
-                        for _, collected in selected)
+        available_rows = [(value, source_available_at(provider, collected, metrics or {}))
+                          for value, provider, collected, metrics in rows]
+        selected = [(value, available) for value, available in available_rows
+                    if _available_by(available, available_by) or allow_retrospective_sources]
+        late_used = any(available_by is not None and not _available_by(available, available_by)
+                        for _, available in selected)
         return _average([value for value, _ in selected]), [], late_used
     audio_source = aliased(DataSource)
-    statement = (select(AcousticFeature.value, source.collected_at,
-                        audio_source.collected_at, AudioFile)
+    statement = (select(AcousticFeature.value, source.provider_name, source.collected_at,
+                        audio_source.provider_name, audio_source.collected_at,
+                        AudioFile.quality_metrics, AudioFile)
                  .join(TranscriptSegment, AcousticFeature.segment_id == TranscriptSegment.id)
                  .join(Transcript, TranscriptSegment.transcript_id == Transcript.id)
                  .join(source, Transcript.data_source_id == source.id)
@@ -65,15 +81,25 @@ def _feature_value(
                  .where(AcousticFeature.call_id == call_id,
                         TranscriptSegment.speaker_id == speaker_id,
                         AcousticFeature.name == name,
-                        AcousticFeature.method == "numpy_fft_v1+text_alignment_v1",
-                        AcousticFeature.quality_flag == "text_audio_aligned"))
-    rows = [(value, audio, transcript_collected, audio_collected)
-            for value, transcript_collected, audio_collected, audio in db.execute(statement)
-            if available_by is None or allow_retrospective_sources or
-            (transcript_collected <= available_by and audio_collected <= available_by)]
+                        or_(and_(AcousticFeature.method == "numpy_fft_v1+text_alignment_v1",
+                                 AcousticFeature.quality_flag == "text_audio_aligned"),
+                            and_(AcousticFeature.method == "numpy_fft_v1+human_alignment_review_v1",
+                                 AcousticFeature.quality_flag == "human_alignment_reviewed"))))
+    all_rows = []
+    for (value, transcript_provider, transcript_collected, audio_provider,
+         audio_collected, metrics, audio) in db.execute(statement):
+        transcript_available = source_available_at(transcript_provider, transcript_collected, metrics or {})
+        audio_available = source_available_at(audio_provider, audio_collected, metrics or {})
+        all_rows.append((value, audio, transcript_available, audio_available))
+    rows = [(value, audio, transcript_available, audio_available)
+            for value, audio, transcript_available, audio_available in all_rows
+            if allow_retrospective_sources or
+            (_available_by(transcript_available, available_by) and
+             _available_by(audio_available, available_by))]
     late_used = any(available_by is not None and
-                    (transcript_collected > available_by or audio_collected > available_by)
-                    for _, _, transcript_collected, audio_collected in rows)
+                    (not _available_by(transcript_available, available_by) or
+                     not _available_by(audio_available, available_by))
+                    for _, _, transcript_available, audio_available in rows)
     return (_average([value for value, _, _, _ in rows]),
             list({audio.id: audio for _, audio, _, _ in rows}.values()), late_used)
 
@@ -136,10 +162,14 @@ def run_baseline_pipeline(
                     history = []
                     audio_shift = False
                     retrospective_used = False
+                    unverified_history_excluded = False
                     for old_call in older_calls:
                         matches = [old for old in by_call.get(old_call.id, [])
                                    if _speaker_name(old.name) == name_key and old.role == speaker.role]
                         if len(matches) != 1:
+                            continue
+                        if matches[0].identity_confidence is None or matches[0].identity_confidence < 0.8:
+                            unverified_history_excluded = True
                             continue
                         value, old_audio, late_source = _feature_value(
                             db, old_call.id, matches[0].id, kind, name, target.call_date,
@@ -158,10 +188,16 @@ def run_baseline_pipeline(
                         flags.append("role_changed")
                     if speaker.identity_confidence is None or speaker.identity_confidence < 0.8:
                         flags.append("speaker_identity_unverified")
+                    if unverified_history_excluded:
+                        flags.append("unverified_historical_speaker_excluded")
                     if audio_shift:
                         flags.append("audio_quality_changed")
                     if retrospective_used:
                         flags.append("retrospective_source")
+                    blocked_comparisons = {"role_changed", "speaker_identity_unverified",
+                                           "audio_quality_changed", "retrospective_source"}
+                    z_score = (None if blocked_comparisons.intersection(flags)
+                               else result.z_score)
                     feature_name = f"{kind}:{name}"
                     base_id = stable_id("historical_baseline", VERSION, call_id, speaker.id, feature_name)
                     revision_payload = {
@@ -199,19 +235,25 @@ def run_baseline_pipeline(
                         "speaker_role": speaker.role, "feature_name": feature_name,
                         "current_value": result.current_value, "historical_mean": result.mean,
                         "historical_standard_deviation": result.standard_deviation,
-                        "z_score": result.z_score, "observation_count": result.observation_count,
+                        "z_score": z_score, "observation_count": result.observation_count,
                         "source_call_ids": result.source_call_ids, "quality_flags": flags,
                         "baseline_id": baseline_id,
                     })
+    blocked_comparisons = {"role_changed", "speaker_identity_unverified",
+                          "audio_quality_changed", "retrospective_source"}
+    retrospective_used = any("retrospective_source" in item["quality_flags"] for item in output)
+    quality_gated = any(
+        item["observation_count"] >= minimum_observations and
+        blocked_comparisons.intersection(item["quality_flags"])
+        for item in output
+    )
     return {
         "phase": "historical_baselines", "version": VERSION,
         "call_id": call_id, "ticker": company.ticker,
         "minimum_observations": minimum_observations,
-        "status": ("retrospective_unverified" if any(
-            item["z_score"] is not None and "retrospective_source" in item["quality_flags"]
-            for item in output) else
-            "available" if any(item["z_score"] is not None for item in output)
-            else "insufficient_history"),
+        "status": ("retrospective_unverified" if retrospective_used else
+                   "available" if any(item["z_score"] is not None for item in output) else
+                   "quality_gated" if quality_gated else "insufficient_history"),
         "allow_retrospective_sources": allow_retrospective_sources,
         "features": output,
         "signal_status": "not_generated_phase_5",

@@ -4,6 +4,10 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from earnings_signal.schemas import DiarizationResult
 
 
 class TranscriptProvider(ABC):
@@ -16,6 +20,12 @@ class AudioProvider(ABC):
     @abstractmethod
     def load(self, location: str | Path) -> bytes:
         """Return original audio bytes without modifying the source."""
+
+
+class DiarizationProvider(ABC):
+    @abstractmethod
+    def diarize(self, audio_path: str | Path) -> "DiarizationResult":
+        """Return anonymous voice turns; never infer a real person's name or job role."""
 
 
 class MarketDataProvider(ABC):

@@ -7,6 +7,7 @@ import pytest
 
 from earnings_signal.audio.processing import (
     AudioFormatError, extract_clip, inspect_wav, plot_audio_overview, standardize_audio,
+    waveform_peaks,
 )
 from earnings_signal.transcription.adapters import MockTranscriptAdapter
 from earnings_signal.diarization.fallback import from_transcript_labels
@@ -36,6 +37,17 @@ def test_audio_quality_flags_excessive_silence(tmp_path):
     assert quality.silence_fraction == pytest.approx(1.0)
     assert quality.status == "warning"
     assert "excessive_silence" in quality.warnings
+
+
+def test_waveform_peaks_are_bounded_and_keep_amplitude_extrema(tmp_path):
+    path = tmp_path / "waveform.wav"
+    samples = np.concatenate([np.full(4000, -12000), np.full(4000, 16000)]).astype(np.int16)
+    write_wav(path, samples, sample_rate=8000)
+    result = waveform_peaks(path, maximum_points=4)
+    assert result["duration_seconds"] == pytest.approx(1.0)
+    assert len(result["peaks"]) <= 4
+    assert min(point[0] for point in result["peaks"]) == pytest.approx(-12000 / 32768)
+    assert max(point[1] for point in result["peaks"]) == pytest.approx(16000 / 32768)
 
 
 def test_standardization_clip_and_plots(tmp_path):

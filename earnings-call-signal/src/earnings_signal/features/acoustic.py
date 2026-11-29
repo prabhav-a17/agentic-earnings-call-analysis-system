@@ -110,3 +110,36 @@ def extract_turn_features(audio_path: str | Path, segment: TranscriptSegmentSche
         output[name] = FeatureValue(name=name, value=value, unit=UNITS[name], method=METHOD,
                                     quality_flag=flag, error_message=error)
     return output
+
+
+def extract_annotation_clip_features(audio_path: str | Path) -> dict[str, float | None]:
+    """Extract audio-only, reproducible features for a manually rated clip.
+
+    Transcript-dependent speech rate is intentionally excluded: annotation
+    bundles do not contain transcript text, and adding it would break blinding.
+    """
+    with wave.open(str(audio_path), "rb") as wav:
+        rate, channels, width = wav.getframerate(), wav.getnchannels(), wav.getsampwidth()
+        if channels != 1 or width != 2 or rate <= 0:
+            raise ValueError("annotation clip features require positive-rate, 16-bit mono WAV")
+        frames = wav.getnframes()
+        if frames <= 0:
+            raise ValueError("annotation clip WAV contains no frames")
+        signal = np.frombuffer(wav.readframes(frames), dtype="<i2").astype(np.float32) / 32768.0
+    seconds = len(signal) / rate
+    pauses = _pause_lengths(signal, rate)
+    pitch = _pitch_samples(signal, rate)
+    frame_length = max(1, round(0.04 * rate))
+    pitch_frame_count = min(20, max(1, len(signal) // frame_length))
+    return {
+        "duration_seconds": float(seconds),
+        "pause_count": float(len(pauses)),
+        "average_pause_duration": float(np.mean(pauses)) if pauses else 0.0,
+        "long_pause_count": float(sum(pause >= 0.5 for pause in pauses)),
+        "pitch_mean": float(np.mean(pitch)) if len(pitch) >= 3 else None,
+        "pitch_variance": float(np.var(pitch)) if len(pitch) >= 3 else None,
+        "pitch_range": float(np.ptp(pitch)) if len(pitch) >= 3 else None,
+        "pitch_observed_fraction": float(len(pitch) / pitch_frame_count),
+        "rms_energy": float(np.sqrt(np.mean(signal * signal))),
+        "vocal_energy": float(np.mean(signal * signal)),
+    }

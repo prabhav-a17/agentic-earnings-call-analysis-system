@@ -369,7 +369,12 @@ def import_local_transcript(
                                         speaker_id=segment.speaker_id))
         call_row = db.get(EarningsCall, call.id)
         call_row.workflow_state = "segmented"
-        call_row.data_quality_status = "synthetic" if source.quality_status.startswith("synthetic") else "unreviewed"
+        if source.quality_status.startswith("synthetic"):
+            call_row.data_quality_status = "synthetic"
+        elif call_row.data_quality_status == "synthetic":
+            # Replacing a synthetic fixture with a real source clears the fixture flag,
+            # while transcript import must preserve independently recorded date quality.
+            call_row.data_quality_status = "unreviewed"
         db.flush()
         return _summary(db, call.id, transcript_id)
 

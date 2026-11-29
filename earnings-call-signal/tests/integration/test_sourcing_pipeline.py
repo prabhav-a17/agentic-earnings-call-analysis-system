@@ -6,7 +6,7 @@ from earnings_signal.agents import sourcing
 from earnings_signal.agents.sourcing import import_company, search_company
 from earnings_signal.config import AudioSettings
 from earnings_signal.database import create_db_engine, create_schema, session_factory
-from earnings_signal.models import AgentRun, AudioFile, DataSource, EarningsCall
+from earnings_signal.models import AgentRun, AudioFile, DataSource, EarningsCall, Transcript
 from earnings_signal.schemas import AudioQualitySchema, TranscriptionResult
 from tests.unit.test_sourcing import FakeFetcher
 
@@ -60,6 +60,8 @@ def test_imports_selected_calls_with_provenance_and_agent_runs(tmp_path, monkeyp
     assert [record["call_id"] for record in records] == ["ko-fy2026q3-20261021", "ko-fy2026q2-20260722"]
     assert transcriber.calls == ["ko-fy2026q3-20261021"]
     assert records[1]["transcription"] == {"status": "skipped"}
+    assert records[0]["transcription"]["database_transcript_persisted"] is True
+    assert records[0]["transcription"]["feature_extraction_status"] == "completed"
     assert records[0]["quality"]["call_length_ok"] is True
     with sessions() as db:
         sources = db.scalars(select(DataSource)).all()
@@ -67,6 +69,7 @@ def test_imports_selected_calls_with_provenance_and_agent_runs(tmp_path, monkeyp
         assert all(source.content_hash.startswith("sha256:") and source.collected_at for source in sources)
         assert all("Rights remain with the publisher" in source.licensing_notes for source in sources)
         assert db.scalar(select(EarningsCall).where(EarningsCall.id == "ko-fy2026q3-20261021")).fiscal_quarter == "FY2026Q3"
+        assert db.scalar(select(Transcript).where(Transcript.call_id == "ko-fy2026q3-20261021")) is not None
         audio = db.scalars(select(AudioFile)).all()
         assert all(row.quality_metrics["decided_by"] == "rules" for row in audio)
         runs = db.scalars(select(AgentRun).where(AgentRun.call_id == "ko-fy2026q3-20261021")
@@ -74,7 +77,7 @@ def test_imports_selected_calls_with_provenance_and_agent_runs(tmp_path, monkeyp
         assert [(run.agent_name, run.attempt, run.status) for run in runs] == [
             ("sourcing_feed_judgement", 1, "completed"), ("sourcing_download", 1, "failed"),
             ("sourcing_download", 2, "completed"), ("sourcing_quality_check", 1, "completed"),
-            ("sourcing_transcription", 1, "completed")]
+            ("sourcing_transcription", 1, "completed"), ("acoustic_numpy_fft", 1, "completed")]
         assert "temporary network failure" in runs[1].error_message
 
 

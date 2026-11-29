@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from earnings_signal.agents.podscan_import import download_capped, parse_safe_xml
 from earnings_signal.agents.tool_session import ToolSession, as_list
 from earnings_signal.audio.pipeline import process_registered_audio
+from earnings_signal.features.pipeline import run_audio_only_feature_pipeline
 from earnings_signal.models import AgentRun, AudioFile, Company, DataSource, EarningsCall
 from earnings_signal.models.ids import stable_id
 from earnings_signal.providers.interfaces import LLMProvider
@@ -255,7 +256,13 @@ def validate_selection(card: dict, selections: list, max_calls: int) -> tuple[li
             continue
         seen.add(url)
         stated = str(selection.get("fiscal_quarter", "")).strip().upper()
-        quarter = stated if _NORMALIZED.fullmatch(stated) else fiscal_quarter(stated) or fiscal_quarter(episode["title"])
+        title_quarter = fiscal_quarter(episode["title"])
+        stated_quarter = stated if _NORMALIZED.fullmatch(stated) else fiscal_quarter(stated)
+        if stated_quarter and title_quarter and stated_quarter != title_quarter:
+            rejected.append({"url": url, "reason": (
+                f"stated quarter {stated_quarter} conflicts with episode title quarter {title_quarter}")})
+            continue
+        quarter = title_quarter or stated_quarter
         anomaly = bool(quarter) and any(other and other < quarter and published > episode["published"]
                                         for other, published in dated)
         accepted.append({**episode, "fiscal_quarter": quarter or "unknown", "date_anomaly": anomaly,
@@ -320,6 +327,11 @@ class FeedSearch(ToolSession):
             raise ValueError("accept_feed requires a feed that was read first")
         if any(row["feed_url"] == url for row in self.accepted):
             raise ValueError("feed already accepted")
+        check = self.checks[url]
+        if not check["accept"]:
+            return ({"accepted_episodes": 0, "rejected_episodes": [],
+                     "feed_rejected": True, "reasons": check["reasons"]},
+                    "feed rejected by deterministic company/call checks: " + "; ".join(check["reasons"]))
         remaining = self.max_calls - sum(len(row["episodes"]) for row in self.accepted)
         selections = as_list(payload.get("episodes", []), "episodes")
         episodes, invalid = validate_selection(self.cards[url], selections, max(remaining, 0))
@@ -461,10 +473,14 @@ def _ensure_call(sessions, ticker: str, company: str, call_id: str, episode: dic
             db.add(Company(id=ticker.lower(), ticker=ticker.upper(), name=company))
         elif found.ticker != ticker.upper():
             raise ValueError(f"company ID {ticker.lower()} belongs to another ticker")
-        if db.get(EarningsCall, call_id) is None:
+        date_quality = "date_anomaly" if episode["date_anomaly"] else "publication_date_proxy"
+        existing_call = db.get(EarningsCall, call_id)
+        if existing_call is None:
             db.add(EarningsCall(id=call_id, company_id=ticker.lower(), fiscal_quarter=episode["fiscal_quarter"],
                                 call_date=datetime.fromisoformat(episode["published"]), workflow_state="discovered",
-                                data_quality_status="date_anomaly" if episode["date_anomaly"] else "unreviewed"))
+                                data_quality_status=date_quality))
+        elif existing_call.data_quality_status in {"unreviewed", "ok"}:
+            existing_call.data_quality_status = date_quality
 
 
 def _register_source(sessions, call_id, episode, path, digest, decided_by) -> str:
@@ -566,5 +582,16 @@ def _transcribe(sessions, call_id, audio_id, standard, quality, processed_dir, t
     transcript = run_step(sessions, call_id, "sourcing_transcription", "whisper_base", run_token,
                           max_retries, [str(standard)], transcribe)
     validation = validate_transcription_timestamps(transcript, quality.duration_seconds)
+    try:
+        features = run_audio_only_feature_pipeline(
+            sessions, call_id, audio_id, standard, transcript, quality.status)
+        feature_status, feature_error = "completed", None
+    except Exception as exc:
+        features = None
+        feature_status, feature_error = "failed", str(exc)[:500]
     return {"status": "completed", "path": str(path), "segments": len(transcript.segments),
-            "timestamp_validation": validation["status"]}
+            "timestamp_validation": validation["status"],
+            "database_transcript_persisted": features is not None,
+            "feature_extraction_status": feature_status,
+            "feature_extraction_error": feature_error,
+            "audio_only_features": features}

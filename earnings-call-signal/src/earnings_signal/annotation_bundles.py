@@ -8,6 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 def export_offline_bundle(batch_root: Path, template_path: Path, output_path: Path) -> Path:
     manifest = json.loads((batch_root / "batch.json").read_text(encoding="utf-8"))
     public_batch = {"batch_id": manifest["batch_id"], "clip_seconds": manifest["clip_seconds"],
+                    "annotation_protocol_version": manifest.get(
+                        "annotation_protocol_version", "legacy_unknown"),
                     "clips": [{"clip_id": clip["clip_id"],
                                "audio_file": f"clips/{clip['audio_file']}"}
                               for clip in manifest["clips"]]}

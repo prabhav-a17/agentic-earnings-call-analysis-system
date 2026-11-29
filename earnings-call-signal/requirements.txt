@@ -1,2 +1,2 @@
-# Local runtime, tests, and optional Whisper adapter; model weights are downloaded separately.
--e .[test,transcription]
+# Local runtime, dashboard, research tools, and tests. Model weights are never installed here.
+-e .[api,research,test]

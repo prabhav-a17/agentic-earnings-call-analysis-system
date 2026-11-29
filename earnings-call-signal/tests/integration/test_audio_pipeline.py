@@ -21,6 +21,11 @@ def test_fixture_audio_processing_stores_quality_and_artifacts(tmp_path):
     import_local_transcript(sessions, manifest.company, manifest.call,
                             manifest.transcript, ROOT / manifest.transcript.path)
     audio_id = register_local_audio(sessions, manifest.call.id, manifest.audio, ROOT / manifest.audio.path)
+    with sessions.begin() as db:
+        row = db.get(AudioFile, audio_id)
+        row.quality_metrics = {**row.quality_metrics,
+                               "rss_published_at": "2026-08-26T21:00:00+00:00",
+                               "rss_guid": "fixture-guid", "date_anomaly": False}
     path, quality, plots = process_registered_audio(
         sessions, audio_id, ROOT / manifest.audio.path,
         tmp_path / "processed", tmp_path / "outputs", 16000, 1, 0.8,
@@ -32,3 +37,6 @@ def test_fixture_audio_processing_stores_quality_and_artifacts(tmp_path):
         row = db.get(AudioFile, audio_id)
         assert row.sample_rate_hz == 16000
         assert row.quality_metrics["speaker_alignment_status"] == "unverified"
+        assert row.quality_metrics["rss_published_at"] == "2026-08-26T21:00:00+00:00"
+        assert row.quality_metrics["rss_guid"] == "fixture-guid"
+        assert row.quality_metrics["date_anomaly"] is False

@@ -8,12 +8,17 @@ import sys
 
 import numpy as np
 from scipy.stats import spearmanr
+from earnings_signal.validation.annotation_agreement import (
+    quadratic_weighted_kappa, summarize_rating_distribution,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def read_rows(path: Path, expected_batch: str) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema_version") not in {None, 1}:
+        raise ValueError(f"{path.name} uses unsupported ratings schema {data.get('schema_version')}")
     if data.get("batch_id") != expected_batch:
         raise ValueError(f"{path.name} is for batch {data.get('batch_id')}, expected {expected_batch}")
     annotator = data.get("annotator_code")
@@ -69,34 +74,71 @@ def main() -> None:
               for rater in raters}
     summary_rows = []
     for clip in manifest["clips"]:
+        clip_rows = [row for row in rows if row["clip_id"] == clip["clip_id"]]
         values = [matrix[rater][clip["clip_id"]] for rater in raters
                   if clip["clip_id"] in matrix[rater]]
-        qualities = [row["audio_quality"] for row in rows if row["clip_id"] == clip["clip_id"]]
+        distribution = summarize_rating_distribution(clip_rows)
         summary_rows.append({"clip_id": clip["clip_id"], "rater_count": len(values),
+                             "missing_submission_count": len(raters) - len(clip_rows),
                              "mean_perceived_uncertainty": float(np.mean(values)) if values else None,
                              "std_perceived_uncertainty": float(np.std(values, ddof=1))
                              if len(values) > 1 else None,
-                             "poor_or_unratable_count": sum(value != "good" for value in qualities)})
+                             **distribution})
     pairs = []
     for i, first in enumerate(raters):
         for second in raters[i + 1:]:
             common = sorted(set(matrix[first]) & set(matrix[second]))
+            a = [matrix[first][clip] for clip in common]
+            b = [matrix[second][clip] for clip in common]
+            weighted_kappa = quadratic_weighted_kappa(a, b)
             if len(common) < 3:
                 pairs.append({"rater_a": first, "rater_b": second, "common_clips": len(common),
-                              "spearman_r": None, "exact_agreement": None, "within_one_point": None})
+                              "spearman_r": None, "quadratic_weighted_kappa": weighted_kappa,
+                              "exact_agreement": float(np.mean(np.asarray(a) == np.asarray(b))) if common else None,
+                              "within_one_point": float(np.mean(np.abs(np.asarray(a) - np.asarray(b)) <= 1))
+                              if common else None})
                 continue
-            a = np.asarray([matrix[first][clip] for clip in common], dtype=float)
-            b = np.asarray([matrix[second][clip] for clip in common], dtype=float)
+            a = np.asarray(a, dtype=float)
+            b = np.asarray(b, dtype=float)
+            spearman = (float(spearmanr(a, b).statistic)
+                        if np.std(a) > 0 and np.std(b) > 0 else None)
             pairs.append({"rater_a": first, "rater_b": second, "common_clips": len(common),
-                          "spearman_r": float(spearmanr(a, b).statistic),
+                          "spearman_r": spearman,
+                          "quadratic_weighted_kappa": weighted_kappa,
                           "exact_agreement": float(np.mean(a == b)),
                           "within_one_point": float(np.mean(np.abs(a - b) <= 1))})
     valid_pairs = [pair["spearman_r"] for pair in pairs if pair["spearman_r"] is not None]
-    report = {"batch_id": args.batch_id, "clip_count": len(manifest["clips"]),
+    valid_kappas = [pair["quadratic_weighted_kappa"] for pair in pairs
+                    if pair["quadratic_weighted_kappa"] is not None]
+    minimum_raters_per_clip = 3
+    clips_below_minimum = [row["clip_id"] for row in summary_rows
+                           if row["rater_count"] < minimum_raters_per_clip]
+    coverage_warnings = []
+    if len(raters) < minimum_raters_per_clip:
+        coverage_warnings.append(
+            f"only {len(raters)} reviewer(s) submitted; at least {minimum_raters_per_clip} "
+            "independent reviewers are required for the planned pilot"
+        )
+    if clips_below_minimum:
+        coverage_warnings.append(
+            f"{len(clips_below_minimum)} of {len(summary_rows)} clips have fewer than "
+            f"{minimum_raters_per_clip} usable ratings"
+        )
+    report = {"batch_id": args.batch_id,
+              "annotation_protocol_version": manifest.get("annotation_protocol_version", "legacy_unknown"),
+              "clip_count": len(manifest["clips"]),
               "rater_count": len(raters), "rating_count": len(rows),
               "usable_rating_count": sum(row["audio_quality"] == "good" for row in rows),
+              "coverage": {"minimum_raters_per_clip": minimum_raters_per_clip,
+                           "clips_meeting_minimum": len(summary_rows) - len(clips_below_minimum),
+                           "clips_below_minimum": clips_below_minimum,
+                           "meets_planned_pilot_coverage": not coverage_warnings},
+              "coverage_warnings": coverage_warnings,
               "raters": raters, "pairwise_agreement": pairs,
               "mean_pairwise_spearman": float(np.mean(valid_pairs)) if valid_pairs else None,
+              "mean_pairwise_quadratic_weighted_kappa": (
+                  float(np.mean(valid_kappas)) if valid_kappas else None),
+              "rating_distribution": summarize_rating_distribution(rows),
               "limitations": ["pilot clips are from one call and three transcript-labeled voices",
                               "speaker identities in the source audio have not been voice-verified",
                               "agreement on perceived vocal uncertainty is not evidence about actual mental state"]}
@@ -112,7 +154,12 @@ def main() -> None:
     output_report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps({"raters": len(raters), "ratings": len(rows),
                       "clips_with_multiple_ratings": sum(row["rater_count"] > 1 for row in summary_rows),
+                      "clips_meeting_three_rater_minimum": len(summary_rows) - len(clips_below_minimum),
+                      "meets_planned_pilot_coverage": not coverage_warnings,
+                      "coverage_warnings": coverage_warnings,
                       "mean_pairwise_spearman": report["mean_pairwise_spearman"],
+                      "mean_pairwise_quadratic_weighted_kappa": report[
+                          "mean_pairwise_quadratic_weighted_kappa"],
                       "outputs": [str(output_json), str(output_csv), str(output_report)]}, indent=2))
 
 

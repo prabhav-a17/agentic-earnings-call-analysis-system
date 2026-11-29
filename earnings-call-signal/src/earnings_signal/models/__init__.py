@@ -168,6 +168,9 @@ class Signal(Record, Base):
     __tablename__ = "signals"
     call_id: Mapped[str] = mapped_column(ForeignKey("earnings_calls.id"), nullable=False, index=True)
     composite_score: Mapped[float | None] = mapped_column(Float)
+    research_score: Mapped[float | None] = mapped_column(Float)
+    research_score_version: Mapped[str | None] = mapped_column(String(100))
+    research_score_weights: Mapped[dict | None] = mapped_column(JSON)
     direction: Mapped[str] = mapped_column(String(16), nullable=False)
     confidence: Mapped[float | None] = mapped_column(Float)
     raw_features: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)

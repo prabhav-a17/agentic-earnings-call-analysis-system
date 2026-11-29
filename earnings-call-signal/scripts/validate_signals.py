@@ -1,7 +1,8 @@
-"""Run retrospective as-of leakage checks and optional offline return research."""
+"""Check historical source availability and run optional offline return research."""
 
 import argparse
 import csv
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -13,17 +14,27 @@ from sqlalchemy import select
 
 from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
-from earnings_signal.models import DataSource, EarningsCall, Signal, ValidationResult
+from earnings_signal.models import AudioFile, Company, DataSource, EarningsCall, Signal, ValidationResult
 from earnings_signal.models.ids import stable_id
-from earnings_signal.validation.research import assert_asof_eligible, evaluate_dataset
+from earnings_signal.reports.signal_report import refresh_signal_artifact
+from earnings_signal.validation.research import (assert_asof_eligible, evaluate_experimental_composite_scores,
+                                                  evaluate_feature_dataset,
+                                                  fit_ridge_feature_model, PODCAST_PROVIDERS,
+                                                  source_available_at)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--returns-csv", type=Path,
-                        help="optional local CSV: signal_id,call_date,composite_score,forward_return_30d/60d/90d")
+                        help="optional local CSV: signal_id,forward_return_30d,forward_return_60d,forward_return_90d")
     parser.add_argument("--train-fraction", type=float, default=0.7)
+    parser.add_argument("--fit-model-horizon", type=int, choices=(30, 60, 90),
+                        help="after holdout evaluation, fit a future-inference research model on all eligible rows")
+    parser.add_argument("--minimum-model-observations", type=int, default=30)
+    parser.add_argument("--ridge-alpha", type=float, default=1.0)
     args = parser.parse_args()
+    if args.fit_model_horizon is not None and args.returns_csv is None:
+        parser.error("--fit-model-horizon requires --returns-csv")
     config = load_config(ROOT / "configs/signal_config.yaml")
     db_url = config.paths.database_url
     if db_url.startswith("sqlite:///") and not db_url.startswith("sqlite:////"):
@@ -31,7 +42,15 @@ def main() -> None:
     engine = create_db_engine(db_url)
     create_schema(engine)
     sessions = session_factory(engine)
-    report = {"asof_checks": [], "historical_research": None}
+    report = {"asof_checks": [],
+              "historical_research": ({"status": "not_evaluated",
+                                       "reason": "returns_dataset_not_supplied",
+                                       "required_input": "licensed local daily adjusted-close prices "
+                                                        "converted to forward_returns.csv",
+                                       "sample_count": 0,
+                                       "limitations": ["future-return relationship has not been evaluated",
+                                                       "do not interpret missing evaluation as neutral or predictive"]}
+                                      if args.returns_csv is None else None)}
     asof_eligible_signal_ids = set()
     with sessions.begin() as db:
         stored_signals = db.scalars(select(Signal)).all()
@@ -39,18 +58,57 @@ def main() -> None:
             call = db.get(EarningsCall, signal.call_id)
             sources = db.scalars(select(DataSource).where(DataSource.call_id == signal.call_id)).all()
             late_sources = []
+            source_date_anomalies = []
+            has_publication_proxy = False
+            assessed_sources = []
             for source in sources:
+                audio = db.scalar(select(AudioFile).where(AudioFile.data_source_id == source.id))
+                metadata = (audio.quality_metrics or {}) if audio is not None else {}
+                rss_proxy = source.provider_name in PODCAST_PROVIDERS and bool(metadata.get("rss_published_at"))
+                call_date_proxy = source.provider_name in PODCAST_PROVIDERS and not rss_proxy
+                available_at = source_available_at(
+                    source.provider_name, source.collected_at, metadata,
+                    call.call_date if call_date_proxy else None,
+                )
+                has_publication_proxy |= rss_proxy or call_date_proxy
+                assessed_sources.append({"source_id": source.id, "provider": source.provider_name,
+                                         "quality_status": source.quality_status,
+                                         "available_at": available_at.isoformat(),
+                                         "availability_basis": ("rss_published_at" if rss_proxy else
+                                                                 "call_date_publication_proxy" if call_date_proxy else
+                                                                 "collected_at")})
+                if metadata.get("date_anomaly") or source.quality_status == "date_anomaly":
+                    source_date_anomalies.append(source.id)
                 try:
-                    assert_asof_eligible(call.call_date, source.collected_at)
+                    assert_asof_eligible(call.call_date, available_at)
                 except ValueError:
                     late_sources.append({"source_id": source.id, "provider": source.provider_name,
-                                         "collected_at": source.collected_at.isoformat()})
-            status = "fail" if late_sources else "pass"
-            if status == "pass" and "retrospective_source_data" not in signal.warnings:
+                                         "collected_at": source.collected_at.isoformat(),
+                                         "assessed_available_at": available_at.isoformat()})
+            date_proxy = (call.data_quality_status == "publication_date_proxy"
+                          or has_publication_proxy)
+            date_anomaly = (call.data_quality_status == "date_anomaly" or bool(source_date_anomalies))
+            status = "fail" if late_sources or date_anomaly or not sources else ("warnings" if date_proxy else "pass")
+            if (status != "fail" and signal.validation_status != "superseded"
+                    and "retrospective_source_data" not in signal.warnings):
                 asof_eligible_signal_ids.add(signal.id)
             if signal.validation_status != "superseded":
-                signal.validation_status = "warnings" if late_sources else "passed"
-            details = {"call_date": call.call_date.isoformat(), "sources_after_call": late_sources,
+                signal.validation_status = "warnings" if status != "pass" else "passed"
+                if status == "fail":
+                    call.workflow_state = "validation_failed"
+                elif call.workflow_state == "validation_failed":
+                    call.workflow_state = "pending_review"
+            details = {"call_date": call.call_date.isoformat(),
+                       "call_date_quality_status": call.data_quality_status,
+                       "call_date_is_publication_proxy": date_proxy,
+                       "call_date_proxy_reason": ("Podcast RSS publication timestamp; persisted RSS metadata "
+                                                  "was missing" if any(
+                                                      item["availability_basis"] == "call_date_publication_proxy"
+                                                      for item in assessed_sources) else None),
+                       "call_date_anomaly": date_anomaly,
+                       "assessed_sources": assessed_sources,
+                       "sources_after_call": late_sources,
+                       "date_anomaly_source_ids": source_date_anomalies,
                        "signal_has_retrospective_warning": "retrospective_source_data" in signal.warnings}
             report["asof_checks"].append({"signal_id": signal.id, "call_id": signal.call_id,
                                           "status": status, **details})
@@ -67,13 +125,13 @@ def main() -> None:
         if args.returns_csv:
             with args.returns_csv.open(newline="", encoding="utf-8-sig") as stream:
                 rows = list(csv.DictReader(stream))
-            required = {"signal_id", "call_date", "composite_score", "forward_return_30d",
-                        "forward_return_60d", "forward_return_90d"}
+            required = {"signal_id", "forward_return_30d", "forward_return_60d", "forward_return_90d"}
             if not rows or not required.issubset(rows[0]):
                 raise ValueError(f"returns CSV must contain columns: {', '.join(sorted(required))}")
             signal_by_id = {signal.id: signal for signal in stored_signals}
             normalized = []
             rejected_rows = 0
+            seen_calls = set()
             for row in rows:
                 signal = signal_by_id.get(row["signal_id"])
                 if signal is None:
@@ -82,21 +140,64 @@ def main() -> None:
                     rejected_rows += 1
                     continue
                 call = db.get(EarningsCall, signal.call_id)
-                item = {"signal_id": signal.id,
-                        "call_date": call.call_date.date().isoformat(),
-                        "composite_score": signal.composite_score}
+                if call.id in seen_calls:
+                    raise ValueError(f"returns CSV contains multiple signal rows for call_id: {call.id}")
+                seen_calls.add(call.id)
+                features = {}
+                for name, value in (signal.raw_features or {}).items():
+                    try:
+                        features[str(name)] = float(value) if value is not None else None
+                    except (TypeError, ValueError):
+                        features[str(name)] = None
+                company = db.get(Company, call.company_id)
+                item = {"signal_id": signal.id, "call_id": call.id,
+                        "ticker": company.ticker if company else None,
+                        "call_date": call.call_date.date().isoformat(), "features": features,
+                        "research_score": signal.research_score,
+                        "research_score_version": signal.research_score_version,
+                        "research_score_config_hash": signal.config_hash,
+                        "research_score_weights": signal.research_score_weights}
                 for horizon in (30, 60, 90):
                     value = row.get(f"forward_return_{horizon}d", "")
-                    item[f"forward_return_{horizon}d"] = float(value) if value else None
+                    item[f"forward_return_{horizon}d"] = float(value) if value and value.strip() else None
+                    excess_key = f"forward_excess_return_{horizon}d"
+                    if excess_key in row:
+                        excess_value = row.get(excess_key, "")
+                        item[excess_key] = float(excess_value) if excess_value and excess_value.strip() else None
                 normalized.append(item)
-            report["historical_research"] = evaluate_dataset(normalized, args.train_fraction)
+            report["historical_research"] = evaluate_feature_dataset(normalized, args.train_fraction)
             report["historical_research"]["rejected_non_asof_or_retrospective_rows"] = rejected_rows
+            report["historical_research"]["eligible_calls_with_features"] = sum(bool(row["features"]) for row in normalized)
+            report["historical_research"]["experimental_composite_score"] = (
+                evaluate_experimental_composite_scores(normalized, args.train_fraction))
+            if args.fit_model_horizon is not None:
+                model = fit_ridge_feature_model(normalized, args.fit_model_horizon,
+                                                ridge_alpha=args.ridge_alpha,
+                                                minimum_observations=args.minimum_model_observations)
+                model["config_sha256"] = sha256(json.dumps(config.model_dump(mode="json"),
+                                                           sort_keys=True).encode()).hexdigest()
+                model_digest = sha256(json.dumps(model, sort_keys=True).encode()).hexdigest()[:12]
+                model_path = ROOT / "data/models" / f"forward_return_{args.fit_model_horizon}d_{model_digest}.json"
+                model_path.parent.mkdir(parents=True, exist_ok=True)
+                model_path.write_text(json.dumps(model, indent=2, sort_keys=True), encoding="utf-8")
+                report["historical_research"]["deployment_model_artifact"] = str(model_path)
+                report["historical_research"]["deployment_model_training_count"] = model["training_observations"]
+    for check in report["asof_checks"]:
+        artifact_path = ROOT / "data/outputs" / f"{check['call_id']}_signal_{check['signal_id'][:12]}.json"
+        try:
+            check["signal_artifact_refreshed"] = refresh_signal_artifact(artifact_path, check)
+        except (OSError, ValueError) as exc:
+            check["signal_artifact_refreshed"] = False
+            check["signal_artifact_refresh_error"] = str(exc)[:500]
     output = ROOT / "data/outputs" / "phase7_validation.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps({"asof_checks": len(report["asof_checks"]),
                       "asof_failures": sum(item["status"] == "fail" for item in report["asof_checks"]),
-                      "historical_research": report["historical_research"] is not None,
+                      "asof_warnings": sum(item["status"] == "warnings" for item in report["asof_checks"]),
+                      "historical_research_status": (
+                          report["historical_research"].get("status", "evaluated")
+                          if isinstance(report["historical_research"], dict) else "not_evaluated"),
                       "artifact_path": str(output)}, indent=2))
 
 

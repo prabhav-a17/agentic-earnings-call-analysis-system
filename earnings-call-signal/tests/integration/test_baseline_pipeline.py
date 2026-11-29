@@ -13,7 +13,8 @@ def _dt(day):
     return datetime(2026, 1, day, tzinfo=timezone.utc)
 
 
-def _call(db, call_id, day, value, role="management", collected=None):
+def _call(db, call_id, day, value, role="management", collected=None,
+          identity_confidence=None):
     db.add(EarningsCall(id=call_id, company_id="nvda", fiscal_quarter=call_id,
                         call_date=_dt(day), workflow_state="features_extracted",
                         data_quality_status="ok"))
@@ -26,7 +27,7 @@ def _call(db, call_id, day, value, role="management", collected=None):
                       data_source_id=source_id, original_text="example", format="json"))
     speaker_id = f"speaker-{call_id}"
     db.add(Speaker(id=speaker_id, call_id=call_id, name="Executive One", role=role,
-                   identity_confidence=None))
+                   identity_confidence=identity_confidence))
     segment_id = f"segment-{call_id}"
     db.add(TranscriptSegment(id=segment_id, call_id=call_id, transcript_id=f"transcript-{call_id}",
                              speaker_id=speaker_id, speaker_name="Executive One", speaker_role=role,
@@ -46,26 +47,27 @@ def test_baseline_uses_prior_calls_and_is_idempotent(tmp_path):
     with sessions.begin() as db:
         db.add(Company(id="nvda", ticker="NVDA", name="NVIDIA"))
         for index, value in enumerate([0.1, 0.2, 0.3], start=1):
-            _call(db, f"old-{index}", index, value)
+            _call(db, f"old-{index}", index, value, identity_confidence=1.0)
         _call(db, "current", 10, 0.5)
-        _call(db, "future", 11, 0.9)
-        _call(db, "late-source", 5, 0.9, collected=12)
-        _call(db, "old-role", 6, 0.9, role="analyst")
+        _call(db, "future", 11, 0.9, identity_confidence=1.0)
+        _call(db, "late-source", 5, 0.9, collected=12, identity_confidence=1.0)
+        _call(db, "old-role", 6, 0.9, role="analyst", identity_confidence=1.0)
     first = run_baseline_pipeline(sessions, "current", 3)
     second = run_baseline_pipeline(sessions, "current", 3)
     assert first == second
     row = next(item for item in first["features"] if item["feature_name"] == "linguistic:hedging")
     assert row["source_call_ids"] == ["old-1", "old-2", "old-3"]
     assert row["observation_count"] == 3
-    assert round(row["z_score"], 6) == 3.0
+    assert row["z_score"] is None
     assert "speaker_identity_unverified" in row["quality_flags"]
     assert "role_changed" in row["quality_flags"]
+    assert first["status"] == "quality_gated"
     with sessions() as db:
         stored = db.scalars(select(HistoricalBaseline).where(HistoricalBaseline.speaker_id == "speaker-current")).all()
         assert len(stored) == 16
         assert next(item for item in stored if item.feature_name == "linguistic:hedging").source_call_ids == ["old-1", "old-2", "old-3"]
     with sessions.begin() as db:
-        _call(db, "old-4", 4, 0.4)
+        _call(db, "old-4", 4, 0.4, identity_confidence=1.0)
     revised = run_baseline_pipeline(sessions, "current", 3)
     revised_row = next(item for item in revised["features"] if item["feature_name"] == "linguistic:hedging")
     assert revised_row["source_call_ids"] == ["old-1", "old-2", "old-3", "old-4"]
@@ -80,6 +82,7 @@ def test_baseline_uses_prior_calls_and_is_idempotent(tmp_path):
     assert "late-source" in backfilled["source_call_ids"]
     assert "retrospective_source" in backfilled["quality_flags"]
     assert retrospective["status"] == "retrospective_unverified"
+    assert backfilled["z_score"] is None
 
 
 def test_single_call_reports_insufficient_history(tmp_path):
@@ -95,6 +98,48 @@ def test_single_call_reports_insufficient_history(tmp_path):
     assert output["features"][0]["source_call_ids"] == []
 
 
+def test_unverified_historical_speaker_is_excluded_from_baseline(tmp_path):
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'verified_history.db'}")
+    create_schema(engine)
+    sessions = session_factory(engine)
+    with sessions.begin() as db:
+        db.add(Company(id="nvda", ticker="NVDA", name="NVIDIA"))
+        _call(db, "verified-1", 1, 1.0, identity_confidence=1.0)
+        _call(db, "verified-2", 2, 2.0, identity_confidence=1.0)
+        _call(db, "unverified", 3, 9.0)
+        _call(db, "current", 10, 4.0, identity_confidence=1.0)
+    output = run_baseline_pipeline(sessions, "current", 2)
+    row = next(item for item in output["features"] if item["feature_name"] == "linguistic:hedging")
+    assert row["source_call_ids"] == ["verified-1", "verified-2"]
+    assert row["z_score"] is not None
+    assert "unverified_historical_speaker_excluded" in row["quality_flags"]
+
+
+def test_baseline_uses_recorded_rss_publication_time_for_historical_audio(tmp_path):
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'rss_availability.db'}")
+    create_schema(engine)
+    sessions = session_factory(engine)
+    with sessions.begin() as db:
+        db.add(Company(id="nvda", ticker="NVDA", name="NVIDIA"))
+        for index, value in enumerate([0.1, 0.2, 0.3], start=1):
+            call_id = f"rss-old-{index}"
+            _call(db, call_id, index, value, identity_confidence=1.0)
+            source_id = f"source-{call_id}"
+            source = db.get(DataSource, source_id)
+            source.provider_name = "podscan_rss_castify_media"
+            source.collected_at = _dt(20)
+            db.add(AudioFile(id=f"audio-{call_id}", call_id=call_id,
+                             data_source_id=source_id, duration_seconds=30,
+                             sample_rate_hz=16000, channels=1,
+                             quality_metrics={"rss_published_at": _dt(index).isoformat(),
+                                              "status": "ok", "silence_fraction": 0.1}))
+        _call(db, "current", 10, 0.5, identity_confidence=1.0)
+    result = run_baseline_pipeline(sessions, "current", 3)
+    row = next(item for item in result["features"] if item["feature_name"] == "linguistic:hedging")
+    assert row["source_call_ids"] == ["rss-old-1", "rss-old-2", "rss-old-3"]
+    assert "retrospective_source" not in row["quality_flags"]
+
+
 def test_audio_quality_shift_excludes_incomparable_call(tmp_path):
     engine = create_db_engine(f"sqlite:///{tmp_path / 'audio.db'}")
     create_schema(engine)
@@ -105,7 +150,7 @@ def test_audio_quality_shift_excludes_incomparable_call(tmp_path):
             ("old-1", 1, 0.1, 100.0), ("old-2", 2, 0.15, 110.0),
             ("old-3", 3, 0.8, 120.0), ("current", 10, 0.1, 130.0),
         ]:
-            _call(db, call_id, day, None)
+            _call(db, call_id, day, None, identity_confidence=1.0)
             audio_id = f"audio-{call_id}"
             db.add(AudioFile(id=audio_id, call_id=call_id,
                              data_source_id=f"source-{call_id}", duration_seconds=60,

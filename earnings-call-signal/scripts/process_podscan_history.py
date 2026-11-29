@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -10,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 cache_root = ROOT / "data/processed/.cache"
 cache_root.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(cache_root / "matplotlib"))
+os.environ.setdefault("XDG_CACHE_HOME", str(cache_root))
 
 from sqlalchemy import select
 
@@ -18,7 +21,7 @@ from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.models import AudioFile, DataSource, EarningsCall
 from earnings_signal.models import Transcript
-from earnings_signal.features.pipeline import run_feature_pipeline
+from earnings_signal.features.pipeline import run_audio_only_feature_pipeline, run_feature_pipeline
 from earnings_signal.schemas import TranscriptionResult
 from earnings_signal.transcription.adapters import WhisperAdapter
 from earnings_signal.validation.transcription import validate_transcription_timestamps
@@ -29,9 +32,13 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="Process at most N eligible calls")
     parser.add_argument("--transcribe", action="store_true", help="Run local Whisper base after audio checks")
     parser.add_argument("--include-duplicates", action="store_true")
+    parser.add_argument("--diarization-model", type=Path,
+                        help="optional local pyannote pipeline directory; speaker roles remain unknown")
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.diarization_model and not args.transcribe:
+        parser.error("--diarization-model requires --transcribe")
     config = load_config(ROOT / "configs/signal_config.yaml")
     url = config.paths.database_url
     if url.startswith("sqlite:///") and not url.startswith("sqlite:////"):
@@ -56,6 +63,11 @@ def main() -> None:
     if args.limit:
         selected = selected[:args.limit]
     whisper = WhisperAdapter(ROOT / "data/models/base.pt") if args.transcribe else None
+    diarizer = None
+    if args.diarization_model:
+        model_path = args.diarization_model if args.diarization_model.is_absolute() else ROOT / args.diarization_model
+        from earnings_signal.diarization.pyannote_local import PyannoteLocalDiarizationProvider
+        diarizer = PyannoteLocalDiarizationProvider(model_path)
     results = []
     for index, (audio, source, call) in enumerate(selected, 1):
         source_path = Path(source.local_path)
@@ -90,6 +102,12 @@ def main() -> None:
                 record["features"] = run_feature_pipeline(
                     sessions, call.id, audio.id, standard_path, result,
                     source.quality_status, artifact_dir=ROOT / "data/processed")
+                record["feature_path"] = "transcript_and_audio"
+            else:
+                record["features"] = run_audio_only_feature_pipeline(
+                    sessions, call.id, audio.id, standard_path, result,
+                    source.quality_status, diarization_provider=diarizer)
+                record["feature_path"] = "audio_only_speaker_unknown"
         results.append(record)
         print(f"[{index}/{len(selected)}] {call.fiscal_quarter} {quality.status} "
               f"{quality.duration_seconds/60:.1f} min" +
