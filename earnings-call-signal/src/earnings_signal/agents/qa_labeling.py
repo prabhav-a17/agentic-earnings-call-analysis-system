@@ -484,10 +484,11 @@ def build_intervals(rows: list[dict], people: list[dict], duration: float, min_s
                     trim: float = 1.0, max_gap: float = 1.5, edge_segments: int = 1,
                     require_agreement: bool = True) -> list[dict]:
     excluded = {person["name"] for person in people if person["role"] == "investor_relations"}
+    check_agreement = require_agreement and any(row["method"] != "rules" for row in rows)
     runs, current = [], []
     for row in rows:
         eligible = (row["role"] == "executive" and row["speaker"] not in excluded
-                    and (not require_agreement or row.get("rule_role", "executive") == "executive")
+                    and (not check_agreement or (row["method"] != "rules" and row.get("rule_role") == "executive"))
                     and not _HANDOFF.search(row["text"]) and row["end_time"] <= duration)
         if current and (not eligible or row["speaker"] != current[-1]["speaker"]
                         or row["index"] != current[-1]["index"] + 1

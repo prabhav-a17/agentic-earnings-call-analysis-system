@@ -271,3 +271,14 @@ def test_evidence_quotes_reveal_index_offsets():
     assert by_index[12]["index_check"] == "evidence_matched" and by_index[12]["method"] == "llm:fake-llm"
     assert by_index[16]["method"] == "rules"
     assert result["rejected_labels"][-1]["reason"] == "evidence quote matches a different segment"
+
+
+def test_agreement_needs_an_llm_label_when_the_call_has_llm_labels():
+    def row(index, method):
+        return {"index": index, "segment_id": f"s{index}", "start_time": index * 5.0, "end_time": index * 5.0 + 5,
+                "text": "answer", "role": "executive", "speaker": "Maria Gomez", "confidence": 0.5,
+                "method": method, "rule_role": "executive", "rule_speaker": None}
+    mixed_methods = [row(0, "llm:x"), row(1, "llm:x"), row(2, "llm:x"), row(3, "rules"), row(4, "rules"), row(5, "rules")]
+    assert [(r["start_time"], r["end_time"]) for r in build_intervals(mixed_methods, [], 100, edge_segments=0)] == [(1.0, 14.0)]
+    rules_only = [row(index, "rules") for index in range(3)]
+    assert len(build_intervals(rules_only, [], 100, edge_segments=0)) == 1
