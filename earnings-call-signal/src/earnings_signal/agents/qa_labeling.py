@@ -335,11 +335,19 @@ class LabelSession(ToolSession):
                              "index": index, "start_time": segment.start_time, "text": segment.text}}}
         return {"ok": True}, f"Q&A starts at segment {index} ({segment.start_time:.0f} s)"
 
+    def _evidence_offset(self, index: int, evidence: str) -> int | None:
+        probe = " ".join(_words(evidence)[:4])
+        if len(probe.split()) < 4:
+            return None
+        hits = [shift for shift in range(-12, 13) if 0 <= index + shift < len(self.segments)
+                and probe in " ".join(_words(self.segments[index + shift].text))]
+        return hits[0] if len(hits) == 1 else None
+
     def _label(self, payload):
         if self.qa_start is None:
             raise ValueError("set the Q&A start before labeling")
-        accepted = 0
         company = [person for person in self.people if person["role"] != "analyst"]
+        candidates = []
         for label in as_list(payload.get("labels"), "labels"):
             label = label if isinstance(label, dict) else {}
             index, role = label.get("index"), label.get("role")
@@ -349,21 +357,36 @@ class LabelSession(ToolSession):
             if role not in ROLES:
                 self.rejected_labels.append({"label": label, "reason": "unknown role"})
                 continue
-            index_check = "not_provided"
             if label.get("first_words"):
                 if _words(label["first_words"])[:3] != _words(self.segments[index].text)[:3]:
                     self.rejected_labels.append({"label": label, "reason": "first_words do not match the segment"})
                     continue
-                index_check = "matched"
+                candidates.append((label, "matched"))
+                continue
+            offset = self._evidence_offset(index, str(label.get("evidence", "")))
+            candidates.append((label, "evidence_matched" if offset == 0 else
+                               f"evidence_offset_{offset}" if offset is not None else "not_provided"))
+        located = [check for _, check in candidates if check.startswith("evidence_")]
+        if len(located) >= 5 and located.count("evidence_matched") * 2 < len(located):
+            for label, _ in candidates:
+                self.rejected_labels.append({"label": label, "reason": "index offset suspected in this call"})
+            raise ValueError(f"index offset suspected: only {located.count('evidence_matched')} of {len(located)} "
+                             "evidence quotes match their segment; relabel this chunk using the indices exactly "
+                             "as read_segments returned them")
+        accepted = 0
+        for label, check in candidates:
+            if check.startswith("evidence_offset"):
+                self.rejected_labels.append({"label": label, "reason": "evidence quote matches a different segment"})
+                continue
             speaker = label.get("speaker")
-            if role == "executive":
+            if label["role"] == "executive":
                 speaker = resolve_executive(speaker, company)
             try:
                 confidence = min(max(float(label.get("confidence", 0.5)), 0.0), 1.0)
             except (TypeError, ValueError):
                 confidence = 0.5
-            self.labels[index] = {"role": role, "speaker": speaker, "confidence": confidence,
-                                  "evidence": str(label.get("evidence", ""))[:200], "index_check": index_check}
+            self.labels[label["index"]] = {"role": label["role"], "speaker": speaker, "confidence": confidence,
+                                           "evidence": str(label.get("evidence", ""))[:200], "index_check": check}
             accepted += 1
         remaining = len(self.segments) - self.qa_start["segment_index"] - len(self.labels)
         return ({"accepted": accepted, "unlabeled_qa_segments": remaining},

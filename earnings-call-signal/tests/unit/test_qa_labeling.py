@@ -251,3 +251,23 @@ def test_replay_reruns_recorded_tool_calls_through_current_validation():
     assert result["decided_by"] == "llm:claude-haiku-5-5+replay"
     row = next(row for row in result["segments"] if row["index"] == 6)
     assert row["speaker"] == "Maria Gomez" and row["index_check"] == "not_provided"
+
+
+def test_evidence_quotes_reveal_index_offsets():
+    lines = [(200 + 5 * index, f"segment number {index} says something different here") for index in range(20)]
+    lines[0] = (200, "Our first question comes from Sam. Your line is open.")
+    shifted = [{"index": index, "role": "executive", "speaker": None, "confidence": 0.8,
+                "evidence": f"segment number {index + 3} says something"} for index in range(2, 10)]
+    aligned = [{"index": index, "role": "executive", "speaker": None, "confidence": 0.8,
+                "evidence": f"segment number {index} says something"} for index in range(10, 16)]
+    aligned.append({"index": 16, "role": "executive", "speaker": None, "confidence": 0.8,
+                    "evidence": "segment number 18 says something"})
+    llm = ScriptedLLM([("label_segments", {"labels": shifted}), ("label_segments", {"labels": aligned}),
+                       ("finish", {"notes": ""})])
+    result = label_call(segments(lines), "Chapters:\n3:20 Q&A", "Example Co", "EXM", llm)
+    assert result["steps"][0]["result"].startswith("error: index offset suspected: only 0 of 8")
+    by_index = {row["index"]: row for row in result["segments"]}
+    assert {by_index[index]["method"] for index in range(2, 10)} == {"rules"}
+    assert by_index[12]["index_check"] == "evidence_matched" and by_index[12]["method"] == "llm:fake-llm"
+    assert by_index[16]["method"] == "rules"
+    assert result["rejected_labels"][-1]["reason"] == "evidence quote matches a different segment"
