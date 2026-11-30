@@ -152,7 +152,8 @@ def _pdf_records(raw: str) -> list[dict]:
 
 def _factset_pdf_records(raw: str) -> list[dict]:
     """Parse NVIDIA-hosted FactSet PDFs without treating page furniture as speech."""
-    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    # Some FactSet PDFs extract with doubled spaces ("MANAGEMENT DISCUSSION  SECTION").
+    lines = [re.sub(r"\s+", " ", line).strip() for line in raw.splitlines() if line.strip()]
     participants: dict[str, str] = {}
     section = None
     for index, line in enumerate(lines):
@@ -242,7 +243,7 @@ def parse_transcript(raw: str, file_type: str, call_id: str) -> ParsedTranscript
             raise ValueError("JSON transcript must be a list or object")
     elif file_type == "application/pdf":
         records = (_factset_pdf_records(raw) if "CORPORATE PARTICIPANTS" in raw and
-                   "MANAGEMENT DISCUSSION SECTION" in raw else _pdf_records(raw))
+                   re.search(r"MANAGEMENT\s+DISCUSSION\s+SECTION", raw) else _pdf_records(raw))
     elif file_type in {"text/plain", "text/vtt", "application/x-subrip"}:
         records = _line_records(raw, file_type)
     else:

@@ -69,6 +69,11 @@ def build_review(meta: dict, exchanges: list[Exchange], participants: dict[str, 
                         "insufficient history for most measures.")
     if not participants:
         warnings.append("Analyst firms and executive titles were not found in this transcript format.")
+    for name, title in stats.titles.items():
+        before = next((s.titles.get(name) for s in reversed(earlier) if s.titles.get(name)), None)
+        if title and before and short_role(title) and short_role(before) and short_role(title) != short_role(before):
+            warnings.append(f"{name}'s role changed on this call ({short_role(before)} before, {short_role(title)} now: "
+                            f"{title}). 'What changed' compares answers given in both roles.")
     summary = Summary(questions=total, answered=counts["answered"], partial=counts["partial"],
                       deflected=counts["deflected"],
                       answered_share=round(counts["answered"] / total, 4) if total else None,

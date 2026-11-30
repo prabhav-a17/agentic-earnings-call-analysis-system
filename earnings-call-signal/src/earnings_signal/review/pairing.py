@@ -22,6 +22,9 @@ _END_OF_QA = re.compile(r"\b(?:no further questions|no more questions|concludes 
                         r"this concludes|turn the call back|back over to)\b", re.I)
 
 
+INTERJECTION_WORDS = 12
+
+
 def canonical_name(name: str | None) -> str | None:
     if not name:
         return None
@@ -30,29 +33,63 @@ def canonical_name(name: str | None) -> str | None:
 
 
 def short_role(title: str | None) -> str | None:
+    """'Interim Chief Executive Officer, and ... Chief Financial Officer' -> 'Interim CEO & CFO'."""
     if not title:
         return None
     lowered = title.casefold()
-    if "chief executive" in lowered:
-        return "CEO"
-    if "chief financial" in lowered:
-        return "CFO"
+    roles = []
+    for phrase, short in (("chief executive", "CEO"), ("chief financial", "CFO"), ("chief operating", "COO"),
+                          ("chief technology", "CTO")):
+        if phrase in lowered:
+            roles.append(("Interim " if f"interim {phrase}" in lowered else "") + short)
+    if roles:
+        return " & ".join(roles)
     if "investor relations" in lowered:
         return "IR"
-    if "chief operating" in lowered:
-        return "COO"
-    if "chief technology" in lowered:
-        return "CTO"
+    if "chairman" in lowered or "chair of the board" in lowered:
+        return "Chair"
     return None
 
 
+_FURNITURE = re.compile(r"^(?:Q[1-4] 20\d{2} Earnings Call|FINAL TRANSCRIPT .*|Company Name:.*|Company Ticker:.*|Date:.*)$")
+
+
+def _bloomberg_participants(lines: list[str]) -> dict[str, dict]:
+    """Bloomberg PDFs print the ", title" / ", firm" lines first, then the names under
+    'Company Participants' and 'Other Participants' in the same order."""
+    try:
+        company_at = lines.index("Company Participants")
+        others_at = lines.index("Other Participants", company_at)
+        end = lines.index("Presentation", others_at)
+    except ValueError:
+        return {}
+    company = lines[company_at + 1:others_at]
+    others = lines[others_at + 1:end]
+    labels: list[str] = []
+    for line in lines[:company_at]:
+        if line.startswith(","):
+            labels.append(line[1:].strip())
+        elif labels and not _FURNITURE.match(line) and len(labels) <= len(company):
+            labels[-1] += " " + line  # a wrapped executive title
+    if len(labels) != len(company) + len(others):
+        return {}
+    found = {}
+    for name, title in zip(company, labels[:len(company)]):
+        found[canonical_name(name)] = {"role": "management", "title": title, "firm": None}
+    for name, firm in zip(others, labels[len(company):]):
+        found[canonical_name(name)] = {"role": "analyst", "title": "Analyst", "firm": firm}
+    return found
+
+
 def extract_participants(raw_text: str) -> dict[str, dict]:
-    """Read the FactSet participant header: executive titles and analyst firms.
+    """Read the participant header: executive titles and analyst firms (FactSet or Bloomberg).
 
     Returns ``{canonical name: {"role": "management"|"analyst", "title": ..., "firm": ...}}``.
     Other transcript formats return an empty mapping; callers treat firm and title as unknown.
     """
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    lines = [re.sub(r"\s+", " ", line).strip() for line in raw_text.splitlines() if line.strip()]
+    if "CORPORATE PARTICIPANTS" not in lines and "Company Participants" in lines:
+        return _bloomberg_participants(lines)
     found: dict[str, dict] = {}
     section = None
     for index, line in enumerate(lines):
@@ -157,6 +194,12 @@ def pair_exchanges(parsed: ParsedTranscript, participants: dict[str, dict] | Non
         kind = segment.segment_type
         if kind == "analyst_question":
             name = canonical_name(segment.speaker_name)
+            interjection = (answers and name == analyst and
+                            sum(len(turn.text.split()) for turn in answers) < INTERJECTION_WORDS)
+            if interjection:
+                # "Correct." / "Great question..." then the analyst carries on: same exchange.
+                questions.append(_turn(segment, participants))
+                continue
             if answers or (questions and analyst and name and name != analyst):
                 close()
             questions.append(_turn(segment, participants))

@@ -438,7 +438,8 @@
       });
       table.appendChild(body);
       panel.appendChild(el('section', { class: 'card exec-card' }, el('h3', { text: name }),
-        el('div', { class: 'sub', text: (info.title || 'Executive') + ' · ' + rows[0].n_answers + ' answer turns on this call · ' + rows[0].history.length + ' earlier calls in the library' }),
+        el('div', { class: 'sub', text: (info.title || 'Executive') + ' · ' + rows[0].n_answers + ' answer turns on this call · answered on '
+          + rows[0].history.filter(function (p) { return p.value != null; }).length + ' of ' + rows[0].history.length + ' earlier library calls' }),
         el('div', { style: 'overflow-x:auto' }, table)));
     });
   }

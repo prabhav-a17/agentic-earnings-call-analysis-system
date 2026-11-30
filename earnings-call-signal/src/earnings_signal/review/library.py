@@ -65,7 +65,12 @@ def pair_call_text(meta: dict, text: str, mime: str) -> PairedCall:
     parsed = parse_transcript(text, mime, meta["call_id"])
     participants = extract_participants(text) if mime == "application/pdf" else {}
     raws = pair_exchanges(parsed, participants)
-    fmt = "factset_pdf" if participants else mime
+    if mime == "application/pdf" and "CORPORATE PARTICIPANTS" in text:
+        fmt = "factset_pdf"
+    elif mime == "application/pdf" and "Company Participants" in text:
+        fmt = "bloomberg_pdf"
+    else:
+        fmt = mime
     return PairedCall(meta=meta, raws=raws, participants=participants, transcript_format=fmt,
                       segments=len(parsed.segments))
 
