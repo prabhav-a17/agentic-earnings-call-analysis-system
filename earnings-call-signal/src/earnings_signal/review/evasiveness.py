@@ -178,7 +178,7 @@ def rules_assessment(raw: RawExchange, call_id: str) -> tuple[RulesAssessment, l
     quotes = [span.text for span in result.evidence_spans if len(span.text.split()) >= 1]
     evidence = [e for e in locate_quotes(quotes, raw.answer_turns) if e.verified] if quotes else []
     if not evidence:
-        first = raw.answer_turns[0].text
+        first = next((t.text for t in raw.answer_turns if len(t.text.split()) >= 8), raw.answer_turns[0].text)
         snippet = " ".join(first.split()[:25])
         evidence = locate_quotes([snippet], raw.answer_turns)
     rules = RulesAssessment(verdict=verdict, evasion_score=result.evasion_score,

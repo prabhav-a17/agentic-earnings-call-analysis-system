@@ -88,6 +88,12 @@ def main() -> int:
     with_majority = [i for i in complete if majorities[i]]
 
     exchanges = library_exchanges(Path(args.review_dir))
+    # If PDF text extraction differed between machines, the hash part of an ID can differ;
+    # fall back to the stable "<call_id>-exNN" prefix.
+    by_prefix = {eid.rsplit("-", 1)[0]: eid for eid in exchanges}
+    for item in gold:
+        if item["exchange_id"] not in exchanges and item["exchange_id"].rsplit("-", 1)[0] in by_prefix:
+            item["exchange_id"] = by_prefix[item["exchange_id"].rsplit("-", 1)[0]]
     llm_items = [i for i in with_majority if exchanges.get(by_item[i]["exchange_id"], {}).get("method") == "llm"]
     rules_items = [i for i in with_majority if by_item[i]["exchange_id"] in exchanges or "rules_verdict" in by_item[i]]
     llm = classification_report([majorities[i] for i in llm_items],

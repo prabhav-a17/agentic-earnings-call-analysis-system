@@ -227,3 +227,24 @@ def test_missing_titles_and_firms_are_borrowed_from_other_calls(tmp_path):
     assert report.exchanges[0].firm == "Example Securities LLC"
     assert report.exchanges[0].answer_turns[0].title == "Executive Vice President & Chief Financial Officer"
     assert {e.name: e.role for e in report.executives}["Jordan Lee"] == "CFO"
+
+
+def test_short_interjection_does_not_split_or_drop_an_exchange():
+    text = SAMPLE.replace(
+        "Supply will stay tight through the first half of next year while we bring on new capacity. "
+        "Our backlog is substantial and it keeps growing.",
+        "Great question...\nDana Smith\nAnalyst, Model Partners & Co. Q\nOr 2028. Sorry.\nJordan Lee\n"
+        "Executive Vice President & Chief Financial Officer, Acme Devices Corp. A\n"
+        "Supply will stay tight through the first half of next year. Our backlog is substantial.")
+    raws = pair_call_text(meta(), text, "application/pdf").raws
+    last = raws[-1]
+    assert len(raws) == 4 and last.analyst == "Dana Smith"
+    assert last.question.endswith("Or 2028. Sorry.")
+    assert [t.text for t in last.answer_turns][0] == "Great question..."
+    assert "Our backlog is substantial." in last.answer_text()
+
+
+def test_role_labels():
+    assert short_role("Interim Chief Executive Officer, and Executive Vice President and Chief Financial Officer") == "Interim CEO & CFO"
+    assert short_role("Co-Founder, President, Chief Executive Officer & Director") == "CEO"
+    assert short_role("Chairman of the Board of Directors") == "Chair"
