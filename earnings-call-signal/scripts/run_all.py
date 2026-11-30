@@ -4,7 +4,7 @@
   2. build market context, if the local WRDS price export is present
   3. score every exchange with the local model (downloads it if needed; resumable)
   4. run the automated evaluation (judge models, placebo test, stability; resumable)
-  5. start the app at http://127.0.0.1:8000/review
+  5. start the app at http://127.0.0.1:8000/app
 
 Ollama must be running (`ollama serve` in another tab). Every model call is cached, so you can
 stop and re-run this at any time; finished work is reused.
@@ -49,9 +49,9 @@ def main() -> int:
         print("Evaluation stopped; re-run to resume. Starting the app anyway.")
     if args.no_app:
         return 0
-    print(f"\n=== 5. App ===\nOpening http://127.0.0.1:{args.port}/review (Ctrl+C to stop)")
+    print(f"\n=== 5. App ===\nOpening http://127.0.0.1:{args.port}/app (Ctrl+C to stop)")
     try:
-        webbrowser.open(f"http://127.0.0.1:{args.port}/review")
+        webbrowser.open(f"http://127.0.0.1:{args.port}/app")
     except Exception:  # noqa: BLE001
         pass
     return run("App", "run_review_app.py", "--port", str(args.port))

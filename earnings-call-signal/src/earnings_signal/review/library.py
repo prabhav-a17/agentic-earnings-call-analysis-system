@@ -253,7 +253,9 @@ def write_index(out_dir: Path = REVIEW_DIR) -> dict:
             entries.append({"call_id": review.call_id, "company": review.company, "ticker": review.ticker,
                             "fiscal_quarter": review.fiscal_quarter, "period_label": review.period_label,
                             "call_date": review.call_date, "origin": origin,
-                            "questions": review.summary.questions, "methods": review.provenance.scorer_methods,
+                            "questions": review.summary.questions, "answered": review.summary.answered,
+                            "partial": review.summary.partial, "deflected": review.summary.deflected,
+                            "methods": review.provenance.scorer_methods, "model": review.provenance.model,
                             "generated_at": review.provenance.generated_at})
     entries.sort(key=lambda entry: (entry["company"], entry["call_date"]), reverse=True)
     index = {"calls": entries}

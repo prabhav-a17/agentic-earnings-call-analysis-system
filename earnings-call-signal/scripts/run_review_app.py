@@ -1,4 +1,5 @@
-"""Serve the Earnings Call Review Copilot on this computer only: http://127.0.0.1:8000/review"""
+"""Serve the Earnings Call Review Copilot on this computer only: http://127.0.0.1:8000/app
+(the classic single-file view stays at /review)."""
 
 import argparse
 import sys
@@ -14,5 +15,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
-    print(f"Open http://127.0.0.1:{args.port}/review  (Ctrl+C to stop)")
+    print(f"Open http://127.0.0.1:{args.port}/app  (Ctrl+C to stop; classic view at /review)")
     uvicorn.run("earnings_signal.api.review_app:app", host="127.0.0.1", port=args.port, reload=False)

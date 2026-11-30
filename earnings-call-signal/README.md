@@ -8,7 +8,7 @@ Pick or upload an earnings call and see, for every analyst question, whether man
 
 ```bash
 ollama serve                    # in its own tab; install Ollama from ollama.com
-python scripts/run_all.py       # transcripts -> scoring -> automated evaluation -> app
+python scripts/run_all.py       # transcripts -> scoring -> evaluation -> app at http://127.0.0.1:8000/app
 ```
 
 The evaluation needs no human labels: three open-source models from different families judge every exchange (agreement), a placebo test pairs questions with unrelated answers, and a sampling re-run checks stability. The full guide is in [docs/REVIEW_COPILOT.md](docs/REVIEW_COPILOT.md).

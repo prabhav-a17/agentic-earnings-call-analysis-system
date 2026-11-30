@@ -91,3 +91,18 @@ def test_upload_validation(tmp_path, monkeypatch):
                            data={**base, "call_date": "yesterday"})
     assert bad_date.status_code == 400
     assert client.get("/api/review/jobs/nope").status_code == 404
+
+
+def test_react_front_end_is_served_with_deep_links_and_no_traversal(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    index = client.get("/app/")
+    assert index.status_code == 200 and '<div id="root">' in index.text
+    deep = client.get("/app/calls/nvda-fy2027q3-20261117")
+    assert deep.status_code == 200 and '<div id="root">' in deep.text
+    asset = next((review_routes.APP_DIR / "assets").glob("*.js")).name
+    assert client.get(f"/app/assets/{asset}").status_code == 200
+    assert client.get("/app/assets/missing.js").status_code == 404
+    assert "[project]" not in client.get("/app/..%2F..%2F..%2F..%2Fpyproject.toml").text
+    assert client.get("/", follow_redirects=False).headers["location"] == "/app/"
+    calls = client.get("/api/review/calls").json()["calls"]
+    assert calls == [] or {"answered", "partial", "deflected"} <= set(calls[0])
