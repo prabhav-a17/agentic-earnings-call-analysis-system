@@ -10,6 +10,9 @@ import random
 import secrets
 import shutil
 import tempfile
+import threading
+import time as monotonic_time
+from queue import Empty, Queue
 from typing import Literal
 from uuid import uuid4
 
@@ -193,11 +196,63 @@ def _run_ticker_research(run_id: str, request: TickerResearchRequest) -> None:
     if request.dry_run:
         command.append("--dry-run")
     try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+        started = monotonic_time.monotonic()
+        started_wall = datetime.now(timezone.utc).timestamp()
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        output_queue: Queue = Queue()
+
+        def collect_output() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                output_queue.put(line.rstrip())
+            output_queue.put(None)
+
+        reader = threading.Thread(target=collect_output, daemon=True)
+        reader.start()
+        lines: list[str] = []
+        stream_closed = False
+        while process.poll() is None or not stream_closed or not output_queue.empty():
+            try:
+                line = output_queue.get(timeout=1.0)
+                if line is None:
+                    stream_closed = True
+                else:
+                    lines.append(line)
+                    lines = lines[-80:]
+            except Empty:
+                pass
+            status_path.write_text(json.dumps({
+                "run_id": run_id, "ticker": request.ticker.upper(), "status": "running",
+                "command": command, "elapsed_seconds": round(monotonic_time.monotonic() - started),
+                "latest_output": lines[-12:], "updated_at": datetime.now(timezone.utc).isoformat(),
+            }, indent=2), encoding="utf-8")
+        reader.join(timeout=1)
+        return_code = process.wait()
+        runner_manifests = sorted(
+            (path for path in (ROOT / "data/outputs").glob(
+                f"ticker_agent_{request.ticker.lower()}_*.json")
+             if path.stat().st_mtime >= started_wall - 2),
+            key=lambda path: path.stat().st_mtime, reverse=True,
+        )
+        runner_result = None
+        if runner_manifests:
+            try:
+                runner_result = json.loads(runner_manifests[0].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                runner_result = None
+        run_status = "completed" if return_code == 0 else "failed"
+        if runner_result and runner_result.get("status") == "partially_completed":
+            run_status = "partially_completed"
         payload = {"run_id": run_id, "ticker": request.ticker.upper(),
-                   "status": "completed" if result.returncode == 0 else "failed",
-                   "return_code": result.returncode, "command": command,
-                   "stdout": result.stdout[-12000:], "stderr": result.stderr[-4000:] or None,
+                   "status": run_status,
+                   "return_code": return_code, "command": command,
+                   "elapsed_seconds": round(monotonic_time.monotonic() - started),
+                   "stdout": "\n".join(lines)[-12000:],
+                   "runner_manifest": str(runner_manifests[0]) if runner_manifests else None,
+                   "call_ids": runner_result.get("call_ids") if runner_result else None,
+                   "run_warnings": runner_result.get("warnings") if runner_result else None,
+                   "processing_results": runner_result.get("processing_results") if runner_result else None,
                    "finished_at": datetime.now(timezone.utc).isoformat()}
     except Exception as exc:
         payload = {"run_id": run_id, "ticker": request.ticker.upper(), "status": "failed",
@@ -208,9 +263,17 @@ def _run_ticker_research(run_id: str, request: TickerResearchRequest) -> None:
 
 @app.post("/api/research")
 def start_ticker_research(request: TickerResearchRequest, background_tasks: BackgroundTasks):
-    run_id = uuid4().hex[:12]
     run_root = ROOT / "data/outputs/ticker_agent_runs"
     run_root.mkdir(parents=True, exist_ok=True)
+    for previous in run_root.glob("*.json"):
+        try:
+            state = json.loads(previous.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (state.get("ticker") == request.ticker.upper()
+                and state.get("status") in {"queued", "running"}):
+            raise HTTPException(409, f"A {request.ticker.upper()} research run is already active ({state.get('run_id')}).")
+    run_id = uuid4().hex[:12]
     (run_root / f"{run_id}.json").write_text(json.dumps({
         "run_id": run_id, "ticker": request.ticker.upper(), "status": "queued",
         "queued_at": datetime.now(timezone.utc).isoformat()}, indent=2), encoding="utf-8")
@@ -224,9 +287,50 @@ def ticker_research_status(run_id: str):
         raise HTTPException(404, "research run not found")
     path = ROOT / "data/outputs/ticker_agent_runs" / f"{run_id}.json"
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(404, "research run not found") from exc
+    q_and_a_reviews, contradictions = [], []
+    for call_id in state.get("call_ids") or []:
+        candidates = sorted((ROOT / "data/processed").glob(
+            f"{call_id}_linguistic_assessments_*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+        if not candidates:
+            continue
+        artifact = None
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if artifact is None or parsed.get("assessments"):
+                artifact = parsed
+            if parsed.get("assessments"):
+                break
+        if artifact is None:
+            continue
+        contradictions.extend(artifact.get("potential_inconsistencies") or [])
+        with Sessions() as db:
+            for assessment in artifact.get("assessments") or []:
+                question = db.get(TranscriptSegment, assessment.get("question_id"))
+                answer = db.get(TranscriptSegment, assessment.get("answer_id"))
+                if question is None or answer is None:
+                    continue
+                q_and_a_reviews.append({
+                    "call_id": call_id, "method": artifact.get("method"),
+                    "question": question.text, "answer": answer.text,
+                    "speaker": answer.speaker_name,
+                    "directness_score": assessment.get("directness_score"),
+                    "evasion_score": assessment.get("evasion_score"),
+                    "hedging_score": assessment.get("hedging_score"),
+                    "topic_avoidance_score": assessment.get("topic_avoidance_score"),
+                    "answered_directly": assessment.get("answered_directly"),
+                    "reasoning_summary": assessment.get("reasoning_summary"),
+                    "confidence": assessment.get("confidence"),
+                    "evidence_spans": assessment.get("evidence_spans") or [],
+                })
+    state["q_and_a_reviews"] = q_and_a_reviews
+    state["potential_inconsistencies"] = contradictions
+    return state
 
 
 def _annotation_batch(batch_id: str) -> tuple[Path, dict]:

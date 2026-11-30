@@ -436,6 +436,13 @@ extracting the existing transcript and acoustic features, and leaving reviewable
 artifacts. Start it with `python scripts/run_dashboard.py`, then open
 `http://127.0.0.1:8000/research`. It is intentionally bound to localhost.
 
+The research page defaults to one call, shows live step output, prevents duplicate
+runs for a ticker while one is active, and presents extracted findings, evidence,
+validation state, and data-quality warnings before the expandable technical log.
+Local Whisper can take several minutes per long recording on CPU. A run may finish
+with partial status when an old database row points to missing audio; that warning
+must be resolved before treating call coverage as complete.
+
 Equivalent CLI:
 
 ```bash
