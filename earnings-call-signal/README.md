@@ -287,6 +287,26 @@ Outputs are `data/processed/<call_id>_qa_labels_v1.json` (segments, intervals, e
 
 Limitations: labels are unverified until a person checks the review file and listens to clips. Speaker identity comes from text cues, not voices. In a rules-only check of the KO and NEE Q3 2026 calls, 16 of 18 intervals began and ended with executive speech by transcript text; one still ended with an analyst's follow-up and one was attributed to the wrong executive. Rules name few executives (`unidentified_executive` groups several voices), which limits per-speaker clip caps. With `claude-haiku-5-5` on the same calls, role agreement with the rules was 0.62 (KO) and 0.45 (NEE); most disagreements are segments the LLM calls executive and the rules call mixed or analyst, and neither side has been checked against a human labeling. Episode chapters and participant lists are publisher-provided and can be incomplete; the KO chapters omit the last questioner.
 
+### More calls and executive-answer features
+
+Every call in a company's feed (not just the newest) can be downloaded, transcribed and labeled, then reduced to per-call features of executive Q&A answers only:
+
+```bash
+python scripts/source_earnings_calls.py KO:Coca-Cola MSFT:Microsoft --max-calls 20 --skip-transcription
+python scripts/transcribe_calls.py                     # Whisper base, about 2 min per hour of audio on an M2 Pro CPU
+python scripts/label_qa_speakers.py --ticker KO --ticker MSFT --all-calls --skip-existing   # rules only; add --llm to use the API
+python scripts/export_answer_features.py --unit company   # -> data/processed/answer_features/answer_features_company.csv
+```
+
+`transcribe_calls.py` processes calls without a transcript round-robin, newest first per company, so an interrupted run still leaves recent calls for every company. `label_qa_speakers.py` now uses rules unless `--llm` is passed.
+
+`export_answer_features.py` writes one row per call (`--unit company`, all executive answer speech pooled) or per named executive (`--unit executive`), keyed by `call_id`:
+- Voice, after normalizing each interval's gain so re-encoding does not shift levels: `pause_rate` (pauses per minute), `mean_pause_seconds`, `speech_rate` (words per minute of non-pause time), `pitch_mean_hz` (median), `pitch_variability_st` (robust spread in semitones), `energy_variability_db`. Raw loudness and silence fraction are left out.
+- Language: `hedges_per_100_words` (fixed list in `features/qa_language.py`), `numeric_questions_unanswered_share` (number-seeking analyst questions whose answer has no number), `question_answer_overlap` (content-word Jaccard).
+- Controls: answer seconds and words, call length, silence fraction, audio warning count, label method.
+
+Limitations: Castify feeds list participants for only the newest 1-2 episodes per company, so older calls cannot be attributed to named executives from text; `--unit company` therefore mixes whoever answered. In rules-only mode analyst questions are often missed on calls without participant lists, which leaves the question-based language features sparse. The pitch tracker is a coarse autocorrelation estimate (20 frames per second of audio) and pitch values are approximate. The CSV joins to the volatility study by `call_id`; that study currently reads acoustic features for transcript-aligned management turns from SQLite.
+
 ## Architecture and project layout
 
 ```text
