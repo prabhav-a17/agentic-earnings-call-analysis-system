@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earnings Call Review Copilot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23B39051%27/%3E%3Ctext x=%2716%27 y=%2721%27 font-size=%2712%27 font-family=%27Arial%27 font-weight=%27700%27 text-anchor=%27middle%27 fill=%27%23051E39%27%3EQ%26A%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/review/assets/review.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">Q&amp;A</span>
+    <div>
+      <div class="brand-name">Earnings Call Review Copilot</div>
+      <div class="brand-sub">MGT 8803 · AI for Finance · Georgia Tech</div>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span id="model-status" class="pill pill-muted">Checking model…</span>
+    <button id="new-review" class="btn btn-ghost" hidden>New review</button>
+  </div>
+</header>
+
+<main>
+  <section id="input-screen" class="screen">
+    <div class="hero">
+      <h1>Which questions did management actually answer?</h1>
+      <p>Pick an earnings call or upload a transcript. The Copilot pairs every analyst question with management's
+        answer, judges whether it was answered, and shows the quote from the transcript that backs it up.</p>
+    </div>
+    <div class="card input-card">
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab active" data-tab="library" aria-selected="true">From library</button>
+        <button role="tab" class="tab" data-tab="upload" aria-selected="false">Upload transcript</button>
+      </div>
+      <div class="tab-panel" id="panel-library">
+        <div class="field-row">
+          <label>Company <select id="company-select"></select></label>
+          <label>Quarter <select id="quarter-select"></select></label>
+        </div>
+        <button id="analyze-library" class="btn btn-primary">Analyze call</button>
+        <p id="library-empty" class="muted" hidden>No reviews yet. Run
+          <code>python scripts/build_review_library.py</code>, then reload this page.</p>
+      </div>
+      <div class="tab-panel" id="panel-upload" hidden>
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="file-input" accept=".pdf,.txt">
+          <span id="drop-label">Drop a transcript PDF or TXT here, or click to choose a file</span>
+        </label>
+        <div class="field-grid">
+          <label>Company <input id="up-company" placeholder="NVIDIA" maxlength="80"></label>
+          <label>Ticker <input id="up-ticker" placeholder="NVDA" maxlength="10"></label>
+          <label>Fiscal quarter <input id="up-quarter" placeholder="FY2027Q3" maxlength="20"></label>
+          <label>Call date <input id="up-date" type="date"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="up-model" checked> Judge answers with the local model
+          (Qwen3 through Ollama)</label>
+        <button id="analyze-upload" class="btn btn-primary">Analyze call</button>
+        <p id="upload-error" class="error" hidden></p>
+      </div>
+    </div>
+    <div class="card recent">
+      <h2>Recent reviews</h2>
+      <ul id="recent-list" class="recent-list"></ul>
+    </div>
+  </section>
+
+  <section id="progress-screen" class="screen" hidden>
+    <div class="card progress-card">
+      <h2>Analyzing <span id="progress-name"></span></h2>
+      <ol class="steps" id="steps">
+        <li data-step="parsing">Reading the transcript</li>
+        <li data-step="pairing">Pairing each question with its answer</li>
+        <li data-step="scoring">Judging each answer <span id="score-count"></span></li>
+        <li data-step="comparing">Comparing with earlier calls</li>
+        <li data-step="building">Building the report</li>
+      </ol>
+      <p id="progress-note" class="muted"></p>
+      <p id="progress-error" class="error" hidden></p>
+    </div>
+  </section>
+
+  <section id="report-screen" class="screen" hidden>
+    <div class="report-head">
+      <div>
+        <div class="eyebrow" id="r-origin"></div>
+        <h1 id="r-title"></h1>
+        <div id="r-execs" class="exec-chips"></div>
+      </div>
+      <label class="switcher">Jump to <select id="r-switch" aria-label="Jump to another call"></select></label>
+    </div>
+    <div id="r-warnings"></div>
+    <div class="tiles" id="r-tiles"></div>
+    <nav class="report-tabs" role="tablist">
+      <button class="rtab active" data-panel="scorecard" role="tab">Scorecard</button>
+      <button class="rtab" data-panel="changed" role="tab">What changed</button>
+      <button class="rtab" data-panel="pressure" role="tab">Analyst pressure</button>
+      <button class="rtab" data-panel="market" role="tab">Market context</button>
+      <button class="rtab" data-panel="method" role="tab">How this works</button>
+    </nav>
+    <div class="panel" id="panel-scorecard"></div>
+    <div class="panel" id="panel-changed" hidden></div>
+    <div class="panel" id="panel-pressure" hidden></div>
+    <div class="panel" id="panel-market" hidden></div>
+    <div class="panel" id="panel-method" hidden></div>
+  </section>
+</main>
+
+<footer class="footer">Not investment advice. Verdicts are judgments by a language model or keyword rules and can be
+  wrong; every quote shown is checked against the transcript.</footer>
+<script src="/review/assets/review.js"></script>
+</body>
+</html>

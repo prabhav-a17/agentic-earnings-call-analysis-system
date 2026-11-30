@@ -2,6 +2,17 @@
 
 An evidence-supported, company-level earnings-call research system. **The processing, exploratory feature, historical-baseline, sourcing, review, and validation scaffolding exists; the combined research signal is not yet validated against future company performance.** The project tests whether repeatable changes in earnings-call language and voice contain useful out-of-sample information about future returns. It supports human analysts; it is not a lie detector or an autonomous investment system. No API keys or paid services are required for the local pipeline.
 
+## Earnings Call Review Copilot (the demo product)
+
+Pick or upload an earnings call and see, for every analyst question, whether management answered it, with a quote checked against the transcript, plus how each executive departed from their own earlier calls and which topics analysts kept pressing. It runs entirely on one computer with an open-source model (Qwen3 through Ollama, no API key) and falls back to the keyword rules when the model is not running. It makes no prediction about returns.
+
+```bash
+ollama serve                    # in its own tab; install Ollama from ollama.com
+python scripts/run_all.py       # transcripts -> scoring -> evaluation -> app at http://127.0.0.1:8000/app
+```
+
+The evaluation needs no human labels: three open-source models from different families judge every exchange (agreement), a placebo test pairs questions with unrelated answers, and a sampling re-run checks stability. The full guide is in [docs/REVIEW_COPILOT.md](docs/REVIEW_COPILOT.md).
+
 ## Technology stack
 
 | Component | Choice | Purpose |
