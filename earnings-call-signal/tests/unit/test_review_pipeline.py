@@ -146,6 +146,16 @@ def test_history_uses_only_earlier_calls_and_flags_large_changes():
     assert next(r for r in short if r.metric == "hedges_per_100").flag == "insufficient_history"
 
 
+def test_identical_history_still_flags_a_change():
+    def stats(call_id, date, rate):
+        return CallStats(call_id, call_id.upper(), date, {"CFO": {"deflection_rate": rate}}, {"CFO": 8}, {"CFO": "CFO"})
+    earlier = [stats("a", "2025-01-01", 0.0), stats("b", "2025-04-01", 0.0), stats("c", "2025-07-01", 0.0)]
+    dodged = next(r for r in compare_with_history(stats("now", "2025-10-01", 0.375), earlier) if r.metric == "deflection_rate")
+    assert dodged.baseline_sd == 0.0 and dodged.z == 3.75 and dodged.flag == "unusual"
+    same = next(r for r in compare_with_history(stats("now", "2025-10-01", 0.0), earlier) if r.metric == "deflection_rate")
+    assert same.z == 0.0 and same.flag == "none"
+
+
 def test_assemble_builds_history_and_pressure_without_look_ahead(tmp_path):
     calls = []
     for call_id, date in (("acme-1", "2026-02-01"), ("acme-2", "2026-05-01")):

@@ -110,8 +110,11 @@ def _run_upload(job_id: str, path: Path, meta: dict, use_model: bool, model: str
         exchanges = score_paired(paired, scorer, _review_dir() / "uploads",
                                  lambda _s, info: _set(job_id, done=info["done"], total=info["total"]))
         _set(job_id, step="comparing")
-        history = [call for call in load_scored_from_reports(_review_dir())
-                   if call.meta.get("ticker", "").upper() == meta["ticker"].upper()]
+        # Earlier calls for the same ticker, library and uploads alike. A saved report for the same
+        # call (same id, or a library copy on the same date) is left out so it can't count twice.
+        history = [call for call in load_scored_from_reports(_review_dir(), include_uploads=True)
+                   if call.meta.get("ticker", "").upper() == meta["ticker"].upper()
+                   and call.meta["call_id"] != meta["call_id"] and call.meta["call_date"] != meta["call_date"]]
         _set(job_id, step="building")
         reports = assemble([ScoredCall(meta, exchanges, paired.participants, paired.transcript_format)],
                            MARKET_CSV, origin="upload", history_calls=history)

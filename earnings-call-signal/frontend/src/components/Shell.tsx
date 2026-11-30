@@ -52,11 +52,11 @@ function Nav() {
         </Link>
         <div className="flex items-center gap-4 sm:gap-6">
           <NavLink to="/" end className={link}>
-            Library
+            Companies
           </NavLink>
-          <a href="/review" className="hidden whitespace-nowrap text-[13px] font-medium text-ink-2 hover:text-ink sm:inline">
-            Classic view
-          </a>
+          <NavLink to="/analyze" className={link}>
+            <span className="whitespace-nowrap">Analyze a call</span>
+          </NavLink>
           <StatusPill />
         </div>
       </nav>

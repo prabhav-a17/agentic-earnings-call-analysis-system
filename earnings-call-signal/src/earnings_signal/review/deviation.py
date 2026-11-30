@@ -23,6 +23,11 @@ METRICS = {
     "forward_per_100": ("Forward-looking language", "forward-looking phrases per 100 words"),
 }
 MIN_HISTORY = 3
+# Smallest spread trusted for a z-score. Without a floor, an executive whose earlier values were all
+# identical (for example, never dodged a question) gets no z-score at all, and a very tight history
+# makes a tiny change look extreme.
+SD_FLOOR = {"answer_words": 15.0, "hedges_per_100": 0.15, "numbers_per_100": 0.15,
+            "deflection_rate": 0.10, "forward_per_100": 0.15}
 
 
 @dataclass
@@ -79,11 +84,10 @@ def compare_with_history(current: CallStats, earlier: list[CallStats]) -> list[E
             z = None
             if value is None or len(past) < MIN_HISTORY:
                 flag = "insufficient_history"
-            elif not base_sd:
-                flag = "none"
             else:
-                z = round((value - base_mean) / base_sd, 2)
-                flag = "unusual" if abs(z) >= 2 else ("notable" if abs(z) >= 1.5 else "none")
+                spread = max(base_sd or 0.0, SD_FLOOR.get(metric, 0.0))
+                z = round((value - base_mean) / spread, 2) if spread else None
+                flag = "none" if z is None else ("unusual" if abs(z) >= 2 else ("notable" if abs(z) >= 1.5 else "none"))
             rows.append(ExecMetric(executive=executive, title=current.titles.get(executive), metric=metric,
                                    label=label, unit=unit, value=value, n_answers=current.counts.get(executive, 0),
                                    history=history, baseline_mean=base_mean, baseline_sd=base_sd, z=z, flag=flag))

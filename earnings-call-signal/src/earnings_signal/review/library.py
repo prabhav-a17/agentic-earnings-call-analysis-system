@@ -205,17 +205,22 @@ def assemble(calls: list[ScoredCall], market_csv: Path | None = MARKET_CSV, orig
     return reports
 
 
-def load_scored_from_reports(out_dir: Path = REVIEW_DIR) -> list[ScoredCall]:
-    """Rebuild ScoredCall objects from saved library reports (used for history on uploads)."""
+def load_scored_from_reports(out_dir: Path = REVIEW_DIR, include_uploads: bool = False) -> list[ScoredCall]:
+    """Rebuild ScoredCall objects from saved reports (used for history on uploads and for refreshes).
+
+    Library reports only by default; ``include_uploads`` adds earlier uploads, so a second call
+    uploaded for a company is compared with the first."""
     calls = []
-    for path in sorted(out_dir.glob("*.json")):
+    folders = [(out_dir, "library")] + ([(out_dir / "uploads", "upload")] if include_uploads else [])
+    paths = [(path, origin) for folder, origin in folders if folder.exists() for path in sorted(folder.glob("*.json"))]
+    for path, origin in paths:
         if path.name == "index.json":
             continue
         try:
             review = CallReview.model_validate_json(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - skip files that are not reports
             continue
-        if review.origin != "library":
+        if review.origin != origin:
             continue
         meta = {"call_id": review.call_id, "company": review.company, "ticker": review.ticker,
                 "fiscal_quarter": review.fiscal_quarter, "period_label": review.period_label,

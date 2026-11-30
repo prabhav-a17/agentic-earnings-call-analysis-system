@@ -5,8 +5,10 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import Shell from "./components/Shell";
 import { PillLink, StateCard } from "./components/primitives";
+import Analyze from "./pages/Analyze";
 import CallReview from "./pages/CallReview";
-import Library from "./pages/Library";
+import Company from "./pages/Company";
+import Home from "./pages/Home";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -16,7 +18,7 @@ const queryClient = new QueryClient({
 function NotFound() {
   return (
     <div className="px-6 pt-24">
-      <StateCard title="Page not found" action={<PillLink to="/">Back to the library</PillLink>}>
+      <StateCard title="Page not found" action={<PillLink to="/">Go to the home page</PillLink>}>
         That address isn't part of the Review Copilot.
       </StateCard>
     </div>
@@ -28,7 +30,9 @@ const router = createBrowserRouter(
     {
       element: <Shell />,
       children: [
-        { path: "/", element: <Library /> },
+        { path: "/", element: <Home /> },
+        { path: "/t/:ticker", element: <Company /> },
+        { path: "/analyze", element: <Analyze /> },
         { path: "/calls/:callId", element: <CallReview /> },
         { path: "*", element: <NotFound /> },
       ],

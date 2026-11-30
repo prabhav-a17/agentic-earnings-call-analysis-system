@@ -80,6 +80,31 @@ def test_upload_runs_in_the_background_and_uses_library_history(tmp_path, monkey
     assert origins[job["call_id"]] == "upload"
 
 
+def _upload_and_wait(client, data):
+    response = client.post("/api/review/analyze", files={"file": ("call.txt", UPLOAD_TXT.encode(), "text/plain")}, data=data)
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    for _ in range(100):
+        job = client.get(f"/api/review/jobs/{job_id}").json()
+        if job["status"] in {"done", "error"}:
+            return job
+        time.sleep(0.05)
+    raise AssertionError("upload did not finish")
+
+
+def test_a_second_upload_for_a_new_ticker_is_compared_with_the_first(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    base = {"company": "Widget Co", "ticker": "WDGT", "use_model": "false"}
+    first = _upload_and_wait(client, {**base, "fiscal_quarter": "FY2026Q1", "call_date": "2026-02-01"})
+    second = _upload_and_wait(client, {**base, "fiscal_quarter": "FY2026Q2", "call_date": "2026-05-01"})
+    assert first["status"] == "done" and second["status"] == "done", (first, second)
+    review = client.get(f"/api/review/calls/{second['call_id']}").json()
+    assert review["provenance"]["library_calls_used_for_history"] == [first["call_id"]]
+    assert [c["call_id"] for c in review["pressure_calls"]] == [first["call_id"], second["call_id"]]
+    tickers = {c["ticker"] for c in client.get("/api/review/calls").json()["calls"]}
+    assert tickers == {"WDGT"}
+
+
 def test_upload_validation(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     base = {"company": "Acme", "ticker": "ACME", "fiscal_quarter": "FY2026Q4", "call_date": "2026-11-01"}

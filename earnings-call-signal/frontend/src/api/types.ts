@@ -158,3 +158,41 @@ export interface Status {
   uploads: number;
   evaluation_available: boolean;
 }
+
+export interface Job {
+  job_id: string;
+  status: "queued" | "running" | "done" | "error";
+  step: "queued" | "parsing" | "pairing" | "scoring" | "comparing" | "building" | "done";
+  done: number;
+  total: number;
+  call_id: string | null;
+  error: string | null;
+  note: string | null;
+}
+
+interface Report {
+  n: number;
+  accuracy: number | null;
+  macro_f1: number | null;
+  weighted_kappa: number | null;
+}
+
+export interface Evaluation {
+  available: boolean;
+  generated_at?: string;
+  primary_model?: string;
+  judges?: string[];
+  exchanges?: number;
+  items_all_judges?: number;
+  agreement?: { fleiss_kappa: number | null; all_agree_share: number | null } | null;
+  leave_one_out?: Record<string, Report | null>;
+  rules_vs_consensus?: Report | null;
+  placebo?: {
+    pairs: number;
+    verdict_shares: Record<Verdict, number | null>;
+    real_verdict_shares: Record<Verdict, number | null>;
+  } | null;
+  stability?: { setting: string; rescored: number; same_verdict_share: number | null } | null;
+  quote_validity?: { quotes_total: number; quotes_verified: number };
+  voice_baseline_alpha?: number;
+}
