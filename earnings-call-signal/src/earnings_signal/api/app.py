@@ -33,6 +33,7 @@ from earnings_signal.models.ids import stable_id
 from earnings_signal.schemas import (CallSchema, CompanySchema, FixtureFile,
                                      TranscriptSegmentSchema)
 from earnings_signal.features.acoustic import extract_turn_features
+from earnings_signal.api.review_routes import router as review_router
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +48,7 @@ engine = create_db_engine(db_url)
 create_schema(engine)
 Sessions = session_factory(engine)
 app = FastAPI(title="Earnings Call Signal Review", version="0.1.0")
+app.include_router(review_router)  # Earnings Call Review Copilot at /review
 
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 MAX_TRANSCRIPT_BYTES = 25 * 1024 * 1024
