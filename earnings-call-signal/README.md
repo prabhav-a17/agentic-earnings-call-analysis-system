@@ -142,6 +142,8 @@ The folder must contain `config.yaml` and all model files needed for offline inf
 
 `validate_signals.py` compares every stored signal's assessed source-availability time with its signal date and persists the result in `ValidationResult`. For podcast audio, it uses the feed's stored `rss_published_at` timestamp rather than a later local download timestamp; this is an explicit publication-date proxy, not a verified call-end time, and produces a warning. Other sources use their recorded collection timestamps. Corrected transcripts retrieved later remain ineligible. For the NVIDIA backfill, a failure is expected because the user-supplied source material was imported after the target call. The report stores both the assessed availability timestamp and the evidence used for the assessment.
 
+Step-by-step WRDS export, conversion and per-call returns (1-day reaction, 5-day drift, 30/60/90 days, using verified call times) are in [docs/WRDS_PRICE_EXPORT.md](docs/WRDS_PRICE_EXPORT.md).
+
 Historical return research is separate and strictly offline. Build its outcome labels from a licensed local daily adjusted-close file with `ticker,date,adjusted_close` columns:
 
 ```bash

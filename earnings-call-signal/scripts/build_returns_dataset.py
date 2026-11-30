@@ -1,4 +1,9 @@
-"""Create offline 30/60/90-calendar-day forward-return labels from local prices."""
+"""Create offline forward-return labels (1-day reaction, 5-day drift, 30/60/90 days) from local prices.
+
+Calls listed in data/reference/call_metadata_review.csv use their verified start
+time; calls marked wrong_recording get no returns. Other calls keep the stored
+call date and only the 30/60/90-day windows.
+"""
 
 import argparse
 import csv
@@ -17,7 +22,10 @@ from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.models import Company, EarningsCall, Signal
 from earnings_signal.providers.local import LocalCSVMarketDataProvider
-from earnings_signal.validation.returns import HORIZONS, build_forward_return_labels
+from earnings_signal.providers.wrds_prices import load_eps_surprises, match_surprise
+from earnings_signal.validation.call_review import load_call_review
+from earnings_signal.validation.returns import (ALL_HORIZONS, HORIZON_DEFINITIONS,
+                                                build_forward_return_labels)
 
 
 def _database_url(url: str) -> str:
@@ -69,6 +77,14 @@ def main() -> None:
     parser.add_argument("--source-collected-at",
                         help="when this price file was obtained, as an ISO timestamp with timezone")
     parser.add_argument("--signal-id", action="append", help="limit to these signal IDs; repeat as needed")
+    parser.add_argument("--call-review", type=Path,
+                        help="reviewed call inventory with verified start times "
+                             "(default: data/reference/call_metadata_review.csv when present)")
+    parser.add_argument("--eps-surprise-csv", type=Path,
+                        help="optional earnings surprises (ticker,announcement_date,eps_surprise or an I/B/E/S "
+                             "export); adds an eps_surprise column used as the 1-day window's control")
+    parser.add_argument("--no-call-review", action="store_true",
+                        help="ignore the reviewed call inventory and use stored call dates only")
     parser.add_argument("--force", action="store_true", help="replace existing output and manifest")
     args = parser.parse_args()
     prices_path = args.prices_csv if args.prices_csv.is_absolute() else ROOT / args.prices_csv
@@ -100,13 +116,39 @@ def main() -> None:
             parser.error(f"unknown or superseded signal IDs: {', '.join(missing)}")
     if not records:
         parser.error("no stored signals found; generate signals before building return labels")
-    signal_rows = [{"signal_id": signal.id, "call_id": call.id, "ticker": company.ticker,
-                    "call_date": call.call_date}
-                   for signal, call, company in records]
+    review_path = None if args.no_call_review else (
+        args.call_review if args.call_review else ROOT / "data/reference/call_metadata_review.csv")
+    if review_path is not None and not review_path.is_absolute():
+        review_path = ROOT / review_path
+    if args.call_review and not review_path.is_file():
+        parser.error(f"call review not found: {review_path}")
+    reviewed = load_call_review(review_path) if review_path is not None and review_path.is_file() else {}
+    signal_rows = []
+    for signal, call, company in records:
+        item = {"signal_id": signal.id, "call_id": call.id, "ticker": company.ticker,
+                "call_date": call.call_date}
+        review = reviewed.get(call.id)
+        if review is not None:
+            item["warnings"] = review.warnings
+            if review.usable:
+                item.update(event_at=review.event_at, available_at=review.available_at,
+                            event_time_source=f"call_review:{review.status}")
+            else:
+                item.update(exclude=True, event_time_source=f"call_review:{review.status}")
+        signal_rows.append(item)
     labels = build_forward_return_labels(signal_rows, prices, args.benchmark_ticker)
-    fieldnames = ["signal_id", "call_id", "ticker", "signal_date", "return_window_start",
-                  "benchmark_ticker"]
-    for horizon in HORIZONS:
+    surprises = load_eps_surprises(args.eps_surprise_csv) if args.eps_surprise_csv else None
+    if surprises is not None:
+        for row in labels:
+            row["eps_surprise"] = match_surprise(surprises, row["ticker"],
+                                                 datetime.fromisoformat(row["signal_date"]).date())
+            if row["eps_surprise"] is None:
+                row["warnings"].append("eps_surprise_not_found_within_3_days")
+    fieldnames = ["signal_id", "call_id", "ticker", "signal_date", "event_time_source", "event_at",
+                  "available_at", "reaction_window_start", "return_window_start", "benchmark_ticker"]
+    if surprises is not None:
+        fieldnames.append("eps_surprise")
+    for horizon in ALL_HORIZONS:
         fieldnames.extend([f"forward_return_{horizon}d", f"return_window_end_{horizon}d"])
         if args.benchmark_ticker:
             fieldnames.extend([f"benchmark_return_{horizon}d", f"forward_excess_return_{horizon}d"])
@@ -128,14 +170,25 @@ def main() -> None:
                 "price_file_sha256": sha256(prices_path.read_bytes()).hexdigest(),
                 "price_source": price_source,
                 "benchmark_ticker": args.benchmark_ticker,
-                "event_anchor": "first trading close strictly after stored call date",
-                "horizon_definition": "first available close on or after N calendar days after stored call date",
-                "horizons_calendar_days": list(HORIZONS),
+                "event_anchor": ("verified calls: first close after the replay could be processed "
+                                 "(later of call start + 90 min and feed publication); other calls: first "
+                                 "trading close strictly after the stored call date"),
+                "horizon_definitions": HORIZON_DEFINITIONS,
+                "horizons": list(ALL_HORIZONS),
+                "call_review": ({"path": str(review_path),
+                                 "sha256": sha256(review_path.read_bytes()).hexdigest(),
+                                 "calls_in_review": len(reviewed)}
+                                if reviewed else None),
+                "event_time_source_counts": {
+                    source: sum(row["event_time_source"] == source for row in labels)
+                    for source in sorted({row["event_time_source"] for row in labels})},
                 "forward_returns_used_only_for_offline_evaluation": True,
                 "missing_window_count_by_horizon": {
                     str(horizon): sum(row.get(f"forward_return_{horizon}d") is None for row in labels)
-                    for horizon in HORIZONS},
+                    for horizon in ALL_HORIZONS},
                 "limitations": ["daily data cannot resolve intraday event timing",
+                                "the 1-day reaction includes the earnings release and is not tradable by a "
+                                "signal produced after the call",
                                 "adjusted-close results depend on the supplied vendor's corporate-action revisions",
                                 "labels are outcomes, never live inference features"],
                 "warnings": ([] if price_source["metadata_complete"] else

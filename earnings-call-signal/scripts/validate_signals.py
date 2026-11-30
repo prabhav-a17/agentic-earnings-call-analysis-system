@@ -17,18 +17,31 @@ from earnings_signal.database import create_db_engine, create_schema, session_fa
 from earnings_signal.models import AudioFile, Company, DataSource, EarningsCall, Signal, ValidationResult
 from earnings_signal.models.ids import stable_id
 from earnings_signal.reports.signal_report import refresh_signal_artifact
-from earnings_signal.validation.research import (assert_asof_eligible, evaluate_experimental_composite_scores,
+from earnings_signal.validation.call_review import load_call_review
+from earnings_signal.validation.research import (ALL_HORIZONS, assert_asof_eligible,
+                                                  evaluate_experimental_composite_scores,
                                                   evaluate_feature_dataset,
                                                   fit_ridge_feature_model, PODCAST_PROVIDERS,
                                                   source_available_at)
 
 
+def _number(value):
+    return float(value) if value is not None and str(value).strip() else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--returns-csv", type=Path,
-                        help="optional local CSV: signal_id,forward_return_30d,forward_return_60d,forward_return_90d")
+                        help="optional local CSV from build_returns_dataset.py: signal_id and forward_return_<N>d "
+                             "columns for N in 1, 5, 30, 60, 90 (any subset); optional eps_surprise")
     parser.add_argument("--train-fraction", type=float, default=0.7)
-    parser.add_argument("--fit-model-horizon", type=int, choices=(30, 60, 90),
+    parser.add_argument("--call-review", type=Path,
+                        help="reviewed call inventory (default: data/reference/call_metadata_review.csv when present)")
+    parser.add_argument("--no-call-review", action="store_true",
+                        help="do not exclude calls the review marks as the wrong recording")
+    parser.add_argument("--no-controls", action="store_true",
+                        help="skip the earnings-shock control (first-day reaction / eps_surprise)")
+    parser.add_argument("--fit-model-horizon", type=int, choices=ALL_HORIZONS,
                         help="after holdout evaluation, fit a future-inference research model on all eligible rows")
     parser.add_argument("--minimum-model-observations", type=int, default=30)
     parser.add_argument("--ridge-alpha", type=float, default=1.0)
@@ -125,12 +138,31 @@ def main() -> None:
         if args.returns_csv:
             with args.returns_csv.open(newline="", encoding="utf-8-sig") as stream:
                 rows = list(csv.DictReader(stream))
-            required = {"signal_id", "forward_return_30d", "forward_return_60d", "forward_return_90d"}
-            if not rows or not required.issubset(rows[0]):
-                raise ValueError(f"returns CSV must contain columns: {', '.join(sorted(required))}")
+            horizons = [h for h in ALL_HORIZONS if rows and f"forward_return_{h}d" in rows[0]]
+            if rows and "signal_id" not in rows[0] and "call_id" in rows[0]:
+                # Per-call returns (build_call_returns.py): use each call's current signal here.
+                current = {}
+                for signal in stored_signals:
+                    if signal.validation_status != "superseded":
+                        current.setdefault(signal.call_id, []).append(signal.id)
+                ambiguous = sorted(call_id for call_id, ids in current.items() if len(ids) > 1)
+                if ambiguous:
+                    raise ValueError(f"calls with more than one current signal: {', '.join(ambiguous)}")
+                rows = [{**row, "signal_id": current[row["call_id"]][0]} for row in rows
+                        if row["call_id"] in current]
+                report["returns_rows_without_a_stored_signal"] = sum(
+                    1 for row in csv.DictReader(args.returns_csv.open(encoding="utf-8-sig"))
+                    if row["call_id"] not in current)
+            if not rows or "signal_id" not in rows[0] or not horizons:
+                raise ValueError("returns CSV must contain signal_id (or call_id) and at least one "
+                                 f"forward_return_<N>d column for N in {', '.join(map(str, ALL_HORIZONS))}")
+            review_path = None if args.no_call_review else (
+                args.call_review or ROOT / "data/reference/call_metadata_review.csv")
+            reviewed = load_call_review(review_path) if review_path is not None and review_path.is_file() else {}
             signal_by_id = {signal.id: signal for signal in stored_signals}
             normalized = []
             rejected_rows = 0
+            excluded_by_review = []
             seen_calls = set()
             for row in rows:
                 signal = signal_by_id.get(row["signal_id"])
@@ -138,6 +170,10 @@ def main() -> None:
                     raise ValueError(f"returns row references unknown signal_id: {row['signal_id']}")
                 if signal.id not in asof_eligible_signal_ids:
                     rejected_rows += 1
+                    continue
+                review = reviewed.get(signal.call_id)
+                if review is not None and not review.usable:
+                    excluded_by_review.append({"call_id": signal.call_id, "status": review.status})
                     continue
                 call = db.get(EarningsCall, signal.call_id)
                 if call.id in seen_calls:
@@ -157,16 +193,21 @@ def main() -> None:
                         "research_score_version": signal.research_score_version,
                         "research_score_config_hash": signal.config_hash,
                         "research_score_weights": signal.research_score_weights}
-                for horizon in (30, 60, 90):
-                    value = row.get(f"forward_return_{horizon}d", "")
-                    item[f"forward_return_{horizon}d"] = float(value) if value and value.strip() else None
+                for horizon in horizons:
+                    item[f"forward_return_{horizon}d"] = _number(row.get(f"forward_return_{horizon}d"))
                     excess_key = f"forward_excess_return_{horizon}d"
                     if excess_key in row:
-                        excess_value = row.get(excess_key, "")
-                        item[excess_key] = float(excess_value) if excess_value and excess_value.strip() else None
+                        item[excess_key] = _number(row.get(excess_key))
+                if "eps_surprise" in row:
+                    item["eps_surprise"] = _number(row.get("eps_surprise"))
+                if review is not None:
+                    item["call_review_status"] = review.status
                 normalized.append(item)
-            report["historical_research"] = evaluate_feature_dataset(normalized, args.train_fraction)
+            report["historical_research"] = evaluate_feature_dataset(normalized, args.train_fraction,
+                                                                     use_controls=not args.no_controls)
             report["historical_research"]["rejected_non_asof_or_retrospective_rows"] = rejected_rows
+            report["historical_research"]["excluded_by_call_review"] = excluded_by_review
+            report["historical_research"]["horizons_in_returns_csv"] = horizons
             report["historical_research"]["eligible_calls_with_features"] = sum(bool(row["features"]) for row in normalized)
             report["historical_research"]["experimental_composite_score"] = (
                 evaluate_experimental_composite_scores(normalized, args.train_fraction))
