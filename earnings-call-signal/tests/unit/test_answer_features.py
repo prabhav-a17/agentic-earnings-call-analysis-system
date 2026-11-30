@@ -43,7 +43,11 @@ def test_voice_features_are_empty_without_usable_audio(tmp_path):
 def test_language_features():
     assert hedge_count("I think we might see it, maybe. Kind of early.") == 4
     assert is_numeric_question("How much margin expansion do you expect?") and not is_numeric_question("Why now?")
+    assert not is_numeric_question("Is there a big slowdown in 2028 after the 75% growth?")
+    assert not is_numeric_question("Can you speak to maintaining gross margin?")
+    assert is_numeric_question("Can you quantify the impact?") and is_numeric_question("What's the range for capex?")
     assert has_number("about 3%") and has_number("roughly two points") and not has_number("we are pleased")
+    assert not has_number("one of those is the Neo Clouds")
     result = answer_language([("How much will margins grow?", "We think margins improve over time."),
                               ("What percent comes from China?", "About 20 percent comes from China."),
                               ("Why the delay?", "Supply chain delay in Europe.")])

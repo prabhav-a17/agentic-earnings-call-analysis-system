@@ -13,11 +13,11 @@ HEDGES = (
 )
 _HEDGE = re.compile(r"\b(" + "|".join(re.escape(phrase) for phrase in HEDGES) + r")\b")
 _NUMERIC_QUESTION = re.compile(
-    r"\bhow (much|many|big|large|far)\b|\bwhat (percent|percentage|level|range|rate|number|amount)\b|"
-    r"\bquantify\b|\bsize (of|the)\b|\bbasis points\b|\bbps\b|\bmargin\b|\bguidance\b|\bgrowth rate\b|"
-    r"\bany numbers?\b|\bballpark\b|\d|%", re.IGNORECASE)
+    r"\bhow (much|many|big|large|far|fast)\b|\bwhat (percent|percentage|level|range|rate|number|amount|magnitude)\b|"
+    r"\bwhat(?:'s| is) the (number|range|level|rate|magnitude|size)\b|\bquantify\b|\bsize (of|the)\b|"
+    r"\bany numbers?\b|\bballpark\b|\bput a number\b|\bhow should we (model|size)\b", re.IGNORECASE)
 _NUMBER = re.compile(
-    r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|"
+    r"\d|\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|"
     r"hundred|thousand|million|billion|trillion|percent|half|double|triple|dozen)\b", re.IGNORECASE)
 _WORD = re.compile(r"[a-z][a-z'-]+")
 STOPWORDS = set("""a about above after again against all also am an and any are as at be because been before being
@@ -25,7 +25,10 @@ below between both but by can could did do does doing down during each few for f
 her here hers him his how i if in into is it its itself just let me more most my no nor not now of off on once only
 or other our ours out over own really same she should so some such than that the their them then there these they
 this those through to too under until up very was we were what when where which while who whom why will with would
-you your yeah okay ok well thanks thank question questions guys great good morning afternoon think going know""".split())
+you your yeah okay ok well thanks thank question questions guys great good morning afternoon think going know
+want wanted see get getting look looking ask asked still also just may might like one lot kind way things thing
+said say talk talked mean make sure much many really right there's that's don't it's we're we've i'm
+you're they're can't won't something back time across even""".split())
 
 
 def words(text: str) -> list[str]:
