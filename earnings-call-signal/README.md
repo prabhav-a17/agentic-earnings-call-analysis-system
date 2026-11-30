@@ -533,3 +533,37 @@ out-of-sample research before any predictive claim.
 Outputs are `data/outputs/volatility_research/volatility_research.json` and `.csv`.
 The return/volatility labels are offline outcomes only and must never be passed into
 live call processing or feature extraction.
+
+## Callroom trader brief (final demo)
+
+One plain-English page per company and call at `http://127.0.0.1:8000/app`. Search any S&P 500
+company. NVIDIA has live data (real transcripts, verdicts, quotes and word measures). Every other
+company opens with real SEC figures and a clearly labeled sample call. On each page:
+
+- what matters on the call: the guidance change with quotes from both calls, how many questions got a straight answer, the biggest change from the executive's usual, and the questions management didn't answer;
+- the three answers to check first (most dodged, biggest move from the executive's usual voice);
+- every question with its verdict and checked quote, plus all voice and word measures for the answer, ranked by how far each moved from that executive's earlier answers, each with a one-line note written by a local Llama model;
+- each executive on the call against their earlier calls, topics, SEC results, the stock's reaction, and what is real versus sample on the page.
+
+```bash
+python scripts/refresh_review_reports.py   # once after pulling: recompute executive comparisons from saved reviews
+ollama pull llama3.1:8b                     # once: the model that writes the short notes
+python scripts/warm_brief_notes.py NVDA     # pre-write the notes for the latest call (add --all-calls for every call)
+python scripts/run_review_app.py            # then open http://127.0.0.1:8000/app
+```
+
+The notes are checked before they are shown (16 words at most, every number must match the data,
+no guesses about feelings, honesty or the stock) and fall back to a template sentence otherwise.
+Without Ollama the page still works with template notes.
+
+Voice measures are real wherever the audio pipeline has aligned the call's Q&A (for NVIDIA: FY2026 Q4
+through FY2027 Q3, with Prabhav's 11 stored measures plus Rahil's three volume-normalized ones computed
+from the recording) and labeled samples elsewhere. To rebuild them from the call database:
+
+```bash
+python scripts/export_brief_voice.py --db /path/to/earnings_signal.db --audio-dir /path/to/data/processed
+```
+
+Answer clips play when the standardized recordings (`*_16000hz_mono.wav`) are in `data/processed`
+(or set `BRIEF_AUDIO_DIR`). API: `GET /api/brief/companies?q=`, `GET /api/brief/{ticker}?call_id=`,
+`GET /api/brief/{ticker}/notes?scope=answer:<exchange_id>|executive:<name>`, `GET /api/brief/audio/{call_id}/{exchange_id}`.

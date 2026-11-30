@@ -21,6 +21,7 @@ class Measure:
     floor: float  # smallest spread trusted for a z-score, in the measure's own units
     kind: str  # formatting family
     origin: str
+    headline: bool = True  # False for raw counts and durations, which mostly track how long the answer was
 
 
 VOICE = (
@@ -31,9 +32,9 @@ VOICE = (
     Measure("pause_rate", "Pauses per minute", "voice", "per min", "How often they paused (volume-normalized)",
             "more often", "less often", 1.0, "rate1", "Answer features (Rahil)"),
     Measure("pause_count", "Pauses", "voice", "pauses", "Silent gaps of 0.2 s or more; longer answers have more",
-            "more", "fewer", 2.0, "count", "Audio pipeline (Prabhav)"),
-    Measure("long_pause_count", "Long pauses", "voice", "pauses", "Silent gaps of half a second or more",
-            "more", "fewer", 1.0, "count", "Audio pipeline (Prabhav)"),
+            "more", "fewer", 2.0, "count", "Audio pipeline (Prabhav)", headline=False),
+    Measure("long_pause_count", "Long pauses", "voice", "pauses", "Silent gaps of half a second or more; longer answers have more",
+            "more", "fewer", 1.0, "count", "Audio pipeline (Prabhav)", headline=False),
     Measure("average_pause_duration", "Pause length", "voice", "s", "Average length of a pause",
             "longer", "shorter", 0.04, "seconds", "Audio pipeline (Prabhav)"),
     Measure("pitch_mean", "Voice pitch", "voice", "Hz", "Average pitch of the voice",
@@ -51,7 +52,7 @@ VOICE = (
     Measure("energy_variability_db", "Loudness swings", "voice", "dB", "How much loudness rose and fell (volume-normalized)",
             "bigger", "smaller", 0.4, "one", "Answer features (Rahil)"),
     Measure("segment_duration", "Answer duration", "voice", "s", "How long the answer took to say",
-            "longer", "shorter", 8.0, "duration", "Audio pipeline (Prabhav)"),
+            "longer", "shorter", 8.0, "duration", "Audio pipeline (Prabhav)", headline=False),
 )
 
 WORDS = (

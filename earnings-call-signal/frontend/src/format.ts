@@ -56,6 +56,14 @@ export const TOPIC_LABEL: Record<string, string> = {
   product_roadmap: "Product roadmap",
   inference_software: "Inference and software",
   capital_return_spending: "Capital return and spending",
+  demand: "Demand",
+  margins: "Margins",
+  capital_return: "Capital return",
+  competition: "Competition",
+  guidance: "Guidance",
+  supply: "Supply",
+  pricing: "Pricing",
+  investment: "Investment",
   other: "Other",
 };
 
@@ -76,4 +84,12 @@ export function shorten(text: string, max = 220): string {
   if (clean.length <= max) return clean;
   const cut = clean.slice(0, max);
   return cut.slice(0, cut.lastIndexOf(" ")) + "\u2026";
+}
+
+const COMPACT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
+const DOLLARS = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+
+export function money(value: number | null | undefined, unit: string | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "\u2013";
+  return unit === "USD-per-shares" ? DOLLARS.format(value) : COMPACT.format(value);
 }

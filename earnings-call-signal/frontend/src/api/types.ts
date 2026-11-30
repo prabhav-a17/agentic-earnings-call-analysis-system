@@ -196,3 +196,150 @@ export interface Evaluation {
   quote_validity?: { quotes_total: number; quotes_verified: number };
   voice_baseline_alpha?: number;
 }
+
+/* ---------- Trader brief (/api/brief) ---------- */
+
+export type MeasureFlag = "unusual" | "notable" | "typical" | "too_new";
+
+export interface Comparison {
+  metric: string;
+  name: string;
+  group: "voice" | "words";
+  help: string;
+  origin: string;
+  source: "real" | "sample";
+  headline?: boolean;
+  value: number;
+  usual: number | null;
+  low: number | null;
+  high: number | null;
+  min: number | null;
+  max: number | null;
+  value_text: string;
+  usual_text: string;
+  n_prior: number;
+  calls_prior: number;
+  pct: number | null;
+  z: number | null;
+  flag: MeasureFlag;
+  direction: "up" | "down" | null;
+  word: string | null;
+  note: string;
+  note_source: string;
+}
+
+export interface BriefExchange extends Exchange {
+  speaker: string;
+  audio_url: string | null;
+  measures: Comparison[];
+  listen_score: number;
+}
+
+export interface BriefCall {
+  call_id: string;
+  fiscal_quarter: string;
+  call_date: string | null;
+  period_label?: string | null;
+  origin?: string;
+  questions: number;
+  answered: number;
+  partial: number;
+  deflected: number;
+}
+
+export interface Quote {
+  speaker: string | null;
+  call_id?: string | null;
+  text: string | null;
+}
+
+export interface Guidance {
+  metric: string | null;
+  period: string | null;
+  unit: string | null;
+  prior: string | null;
+  current: string | null;
+  status: string | null;
+  statement: string | null;
+  prior_quote: Quote | null;
+  current_quote: Quote | null;
+}
+
+export interface Takeaway {
+  topic: string | null;
+  statement: string | null;
+  kind: string | null;
+  quote: string | null;
+  speaker: string | null;
+  section: string | null;
+}
+
+export interface ExecutiveCard {
+  name: string;
+  role: string | null;
+  title: string | null;
+  answers: number;
+  questions_led: number;
+  dodged: number;
+  measures: Comparison[];
+}
+
+export interface FinancialRow {
+  metric: string;
+  value: number;
+  unit: string | null;
+  start: string | null;
+  end: string;
+  frame: string | null;
+  filing: string | null;
+  prior_value: number | null;
+  prior_end: string | null;
+  change: number | null;
+}
+
+export type DataKind = "real" | "sample" | "mixed" | "none";
+
+export interface Brief {
+  schema: string;
+  ticker: string;
+  company: { ticker: string; name: string; sector: string | null; industry: string | null; in_sp500: boolean };
+  analyzed: boolean;
+  calls: BriefCall[];
+  call: { call_id: string; fiscal_quarter: string; call_date: string | null; period_label: string | null; origin: string; source_url?: string | null };
+  data: { qa: DataKind; words: DataKind; voice: DataKind; financials: DataKind; stock: DataKind; guidance: DataKind };
+  summary: Summary;
+  history: BriefCall[];
+  executives: { name: string; title: string | null; role: string | null }[];
+  warnings: string[];
+  scorer: { methods: Record<string, number>; model: string | null };
+  exchanges: BriefExchange[];
+  listen_first: { exchange_id: string; order: number; score: number }[];
+  top_changes: (Comparison & { exchange_id: string; order: number; speaker: string })[];
+  open_questions: { exchange_id: string; order: number; analyst: string | null; firm: string | null; speaker: string; question: string; topics: string[] }[];
+  guidance: Guidance[];
+  takeaways: Takeaway[];
+  executive_cards: ExecutiveCard[];
+  financials: { available: boolean; snapshot_at: string | null; latest_period_end: string | null; headline: FinancialRow[]; all: FinancialRow[]; source: string | null };
+  market: CallReview["market"];
+  measures: { id: string; name: string; group: string; help: string; origin: string }[];
+}
+
+export interface NotesReply {
+  scope: string;
+  status: "llm" | "cached" | "template";
+  model: string | null;
+  notes: Record<string, string>;
+}
+
+export interface CompanyHit {
+  ticker: string;
+  name: string;
+  sector: string | null;
+  analyzed: boolean;
+  calls: number;
+}
+
+export interface BriefStatus {
+  notes_model: string;
+  ollama: { running: boolean; model_available: boolean; host: string };
+}

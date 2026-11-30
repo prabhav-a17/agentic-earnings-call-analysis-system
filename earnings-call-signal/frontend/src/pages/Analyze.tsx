@@ -146,9 +146,11 @@ export default function Analyze() {
     const data = jobQuery.data;
     if (data?.status === "done" && data.call_id) {
       queryClient.invalidateQueries({ queryKey: ["calls"] });
-      navigate(`/calls/${data.call_id}`);
+      queryClient.invalidateQueries({ queryKey: ["brief"] });
+      queryClient.invalidateQueries({ queryKey: ["companies"] });
+      navigate(`/t/${encodeURIComponent(ticker.trim().toUpperCase())}?call=${encodeURIComponent(data.call_id)}`);
     }
-  }, [jobQuery.data, navigate, queryClient]);
+  }, [jobQuery.data, navigate, queryClient, ticker]);
 
   function submit(event: React.FormEvent) {
     event.preventDefault();

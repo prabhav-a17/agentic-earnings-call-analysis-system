@@ -65,11 +65,15 @@ export default function ExchangeCard({
   roles,
   expanded,
   onToggle,
+  extra,
+  sample = false,
 }: {
   exchange: Exchange;
   roles: Record<string, string | null>;
   expanded: boolean;
   onToggle: () => void;
+  extra?: React.ReactNode;
+  sample?: boolean;
 }) {
   const panelId = useId();
   const x = exchange;
@@ -100,6 +104,9 @@ export default function ExchangeCard({
               <span title={x.scorer.note ?? "Judged by keyword rules"} className="rounded-full bg-fill px-2 py-0.5 text-[11px] font-semibold text-ink-2">
                 Rules
               </span>
+            )}
+            {sample && (
+              <span className="rounded-full border border-dashed border-ink-3/60 px-2 py-0.5 text-[11px] font-semibold text-ink-3">Sample</span>
             )}
             <VerdictChip verdict={x.verdict} />
           </div>
@@ -143,6 +150,12 @@ export default function ExchangeCard({
             <div className="mt-2">
               <Quote evidence={firstVerified} speaker={speakerFor(firstVerified)} />
             </div>
+          </motion.div>
+        )}
+
+        {extra && (
+          <motion.div layout="position" className="mt-5">
+            {extra}
           </motion.div>
         )}
 

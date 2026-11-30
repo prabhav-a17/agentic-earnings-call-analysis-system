@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation } from "react-router-dom";
-import { useStatus } from "../api/client";
+import { useBriefStatus, useStatus } from "../api/client";
 import { easeOut } from "../motion/presets";
 
 function BrandMark() {
@@ -13,9 +13,9 @@ function BrandMark() {
 }
 
 function StatusPill() {
-  const { data, error, isPending } = useStatus();
+  const { data, error, isPending } = useBriefStatus();
   let dot = "bg-ink-3";
-  let text = "Checking model…";
+  let text = "Checking Llama\u2026";
   let title = "";
   if (error) {
     dot = "bg-deflected";
@@ -24,12 +24,12 @@ function StatusPill() {
   } else if (!isPending && data) {
     if (data.ollama.running && data.ollama.model_available) {
       dot = "bg-answered";
-      text = `${data.model} ready`;
-      title = "New uploads are judged by the local open-source model.";
+      text = `${data.notes_model} ready`;
+      title = "Short notes are written live by the local Llama model.";
     } else {
       dot = "bg-partial";
-      text = data.ollama.running ? "Model not downloaded" : "Model offline";
-      title = "Saved reviews are unaffected. New uploads fall back to the keyword rules until Ollama is running.";
+      text = data.ollama.running ? "Llama not downloaded" : "Llama offline";
+      title = "Pages still work: saved notes or plain template notes are shown.";
     }
   }
   return (
@@ -46,9 +46,9 @@ function Nav() {
   return (
     <header className="frosted sticky top-0 z-40 border-b border-hairline/60">
       <nav className="mx-auto flex h-13 max-w-[1080px] items-center justify-between px-6" aria-label="Main">
-        <Link to="/" className="flex items-center gap-2.5" aria-label="Review Copilot home">
+        <Link to="/" className="flex items-center gap-2.5" aria-label="Callroom home">
           <BrandMark />
-          <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.02em]">Review Copilot</span>
+          <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.02em]">Callroom</span>
         </Link>
         <div className="flex items-center gap-4 sm:gap-6">
           <NavLink to="/" end className={link}>
@@ -111,9 +111,9 @@ export default function Shell() {
       </AnimatePresence>
       <footer className="mx-auto max-w-[1080px] px-6 pb-12 pt-20">
         <div className="border-t border-hairline/70 pt-5 text-[12px] leading-relaxed text-ink-3">
-          Not investment advice. Verdicts come from a local open-source language model (or keyword rules when it isn't
-          running) and can be wrong; every quote shown is checked word for word against the transcript. MGT 8803, AI
-          for Finance, Georgia Tech.
+          Not investment advice. Q&A verdicts come from a local open-source model and the short notes from Llama 3.1, both run on this computer;
+          they can be wrong. Every quote is checked word for word against the transcript, and sample data is always labeled. MGT 8803, AI for
+          Finance, Georgia Tech.
         </div>
       </footer>
       <ScrollRestoration />

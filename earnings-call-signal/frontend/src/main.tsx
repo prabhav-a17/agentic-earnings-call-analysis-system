@@ -5,9 +5,10 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import Shell from "./components/Shell";
 import { PillLink, StateCard } from "./components/primitives";
+import { Navigate, useParams } from "react-router-dom";
+import { useCalls } from "./api/client";
 import Analyze from "./pages/Analyze";
-import CallReview from "./pages/CallReview";
-import Company from "./pages/Company";
+import BriefPage from "./pages/Brief";
 import Home from "./pages/Home";
 import "./styles.css";
 
@@ -25,15 +26,24 @@ function NotFound() {
   );
 }
 
+/** Links from the earlier version (/calls/<id>) open the same call on its company page. */
+function OldCallLink() {
+  const { callId = "" } = useParams();
+  const { data: calls, isPending } = useCalls();
+  if (isPending) return null;
+  const call = calls?.find((c) => c.call_id === callId);
+  return call ? <Navigate replace to={`/t/${call.ticker}?call=${encodeURIComponent(callId)}`} /> : <NotFound />;
+}
+
 const router = createBrowserRouter(
   [
     {
       element: <Shell />,
       children: [
         { path: "/", element: <Home /> },
-        { path: "/t/:ticker", element: <Company /> },
+        { path: "/t/:ticker", element: <BriefPage /> },
         { path: "/analyze", element: <Analyze /> },
-        { path: "/calls/:callId", element: <CallReview /> },
+        { path: "/calls/:callId", element: <OldCallLink /> },
         { path: "*", element: <NotFound /> },
       ],
     },

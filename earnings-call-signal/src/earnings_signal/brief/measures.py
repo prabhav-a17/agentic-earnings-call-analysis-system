@@ -162,7 +162,7 @@ def compare(measure: Measure, value: float | None, history: History | None, sour
         low, high = usual - spread, usual + spread
     return {
         "metric": measure.id, "name": measure.name, "group": measure.group, "help": measure.help,
-        "origin": measure.origin, "source": source,
+        "origin": measure.origin, "source": source, "headline": measure.headline,
         "value": value, "usual": usual, "low": low, "high": high,
         "min": min(past) if past else None, "max": max(past) if past else None,
         "value_text": display(measure, value), "usual_text": display(measure, usual),

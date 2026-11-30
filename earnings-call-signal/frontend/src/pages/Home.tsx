@@ -23,15 +23,14 @@ function Hero() {
       <motion.div style={reduce ? undefined : { opacity, y, scale }} className="mx-auto max-w-[980px] px-6 pb-16 pt-20 text-center will-change-transform sm:pt-28">
         <motion.div variants={stagger(0.08)} initial="hidden" animate="show">
           <motion.p variants={reveal} className="text-eyebrow">
-            Earnings Call Review Copilot
+            Callroom {"\u00b7"} earnings calls, decoded
           </motion.p>
           <motion.h1 variants={reveal} className="text-hero mx-auto mt-3 max-w-[15ch] text-balance">
             Did management actually answer the question?
           </motion.h1>
           <motion.p variants={reveal} className="mx-auto mt-6 max-w-[640px] text-pretty text-[21px] leading-[1.4] text-ink-2">
-            Type a ticker. We line up every analyst question on the earnings call with management's answer, label it{" "}
-            <span className="font-semibold text-answered">Answered</span>, <span className="font-semibold text-partial-ink">Partly answered</span> or{" "}
-            <span className="font-semibold text-deflected-ink">Dodged</span>, and show the exact quote that proves it.
+            Search any S&P 500 company. See which analyst questions got a straight answer, how each answer sounded and read compared with
+            that executive's usual, and the exact quote that proves it.
           </motion.p>
           <motion.div variants={reveal} className="relative z-10 mx-auto mt-10 max-w-[600px]">
             <TickerSearch />
@@ -206,15 +205,15 @@ function Companies() {
 const STEPS = [
   {
     title: "Pick a company",
-    body: "Type its ticker. NVIDIA is ready to go. For any other company, upload the call transcript (PDF or text) or paste it in.",
+    body: "Search any S&P 500 name. NVIDIA has live data for the demo; other companies show a labeled sample until their call is analyzed.",
   },
   {
-    title: "We pair questions with answers",
-    body: "The app finds every analyst question in the Q&A and the executive answers that follow it.",
+    title: "Every answer gets a verdict",
+    body: "Each analyst question is paired with management's answer and labeled, with the quote that proves it, checked word for word.",
   },
   {
-    title: "An AI model labels each answer",
-    body: "It runs on this computer, so nothing goes to the cloud. Every label comes with the quote that proves it, checked word for word.",
+    title: "And a check against their usual",
+    body: "Every voice and word measure is compared with that executive's earlier answers, ranked by size of change, with a one-line note from Llama.",
   },
 ];
 
@@ -260,11 +259,11 @@ export default function Home() {
         </motion.div>
       </Block>
 
-      <Block id="companies" eyebrow="Explore" title="Companies you can open right now" intro="Each one has every analyzed call, how direct management was over time, and the topics they held back on.">
+      <Block id="companies" eyebrow="Live data" title="Companies with analyzed calls" intro="These have real transcripts behind them. Any other S&P 500 company opens with SEC figures and a labeled sample.">
         <Companies />
       </Block>
 
-      <Block id="trust" eyebrow="Can you trust it?" title="We test the AI, so you don't have to take its word" intro="Automated checks run on the NVIDIA library, in plain words.">
+      <Block id="trust" eyebrow="Can you trust it?" title="We test the AI, so you don't have to take its word" intro="Automated checks on the Q&A judge, run on the NVIDIA library, in plain words.">
         <TrustGrid />
       </Block>
     </>

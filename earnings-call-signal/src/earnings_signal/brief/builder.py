@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import mean
 
 from earnings_signal.brief import snapshot as snap
-from earnings_signal.brief.catalog import ANSWER_MEASURES, DEFLECTION, VOICE, WORDS, display
+from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display
 from earnings_signal.brief.measures import (History, answer_text, compare, rank, real_voice, sample_voice,
                                             sample_words, template_note, word_values)
 from earnings_signal.brief.sample import sample_review
@@ -67,21 +67,21 @@ def analyzed_tickers(review_dir: Path = REVIEW_DIR) -> dict[str, dict]:
 
 # ---------- per-answer measures ----------
 
-def _measure(ticker: str, review: dict, exchange: dict, voice_export: dict | None) -> tuple[str, dict, dict, str | None]:
-    """(speaker, values, sources per group, audio url) for one exchange."""
+def _measure(ticker: str, review: dict, exchange: dict, voice_export: dict | None) -> tuple[str, dict, dict, str | None, dict | None]:
+    """(speaker, values, sources per group, audio url, exported voice history) for one exchange."""
     speaker, text = answer_text(exchange)
     key = exchange["exchange_id"]
     if review.get("origin") == "sample":
         words = sample_words(ticker, speaker, key)
         return speaker, {**sample_voice(ticker, speaker, key, words["answer_words"]), **words}, \
-            {"voice": "sample", "words": "sample"}, None
+            {"voice": "sample", "words": "sample"}, None, None
     words = word_values(exchange.get("question", ""), text)
     exported = (voice_export or {}).get(key) or {}
     if exported.get("metrics"):
         voice = {measure_id: exported["metrics"].get(measure_id) for measure_id in VOICE_IDS}
-        return speaker, {**voice, **words}, {"voice": "real", "words": "real"}, exported.get("audio_url")
+        return speaker, {**voice, **words}, {"voice": "real", "words": "real"}, exported.get("audio_url"), exported.get("history")
     return speaker, {**sample_voice(ticker, speaker, key, words["answer_words"]), **words}, \
-        {"voice": "sample", "words": "real"}, None
+        {"voice": "sample", "words": "real"}, None, None
 
 
 def _histories(ticker: str, earlier: list[dict]) -> dict[tuple[str, str, str], History]:
@@ -90,7 +90,7 @@ def _histories(ticker: str, earlier: list[dict]) -> dict[tuple[str, str, str], H
     for review in earlier:
         export = real_voice(review["call_id"]) if review.get("origin") != "sample" else None
         for exchange in review["exchanges"]:
-            speaker, values, sources, _ = _measure(ticker, review, exchange, export)
+            speaker, values, sources, _, _ = _measure(ticker, review, exchange, export)
             for measure in ANSWER_MEASURES:
                 key = (speaker, measure.group, sources[measure.group])
                 histories.setdefault(key, History()).add(measure.id, values.get(measure.id), review["call_id"])
@@ -106,11 +106,23 @@ def _sample_earlier(ticker: str, review: dict) -> list[dict]:
     return calls
 
 
-def _comparisons(values: dict, sources: dict, speaker: str, histories: dict) -> list[dict]:
+def _exported_history(voice_history: dict) -> History:
+    history = History()
+    for measure_id, row in voice_history.items():
+        for value, call_id in zip(row.get("values") or [], row.get("calls") or []):
+            history.add(measure_id, value, call_id)
+    return history
+
+
+def _comparisons(values: dict, sources: dict, speaker: str, histories: dict, voice_history: dict | None = None) -> list[dict]:
     out = []
+    exported = _exported_history(voice_history) if voice_history is not None else None
     for measure in ANSWER_MEASURES:
         source = sources[measure.group]
-        c = compare(measure, values.get(measure.id), histories.get((speaker, measure.group, source)), source)
+        history = histories.get((speaker, measure.group, source))
+        if measure.group == "voice" and source == "real" and exported is not None:
+            history = exported
+        c = compare(measure, values.get(measure.id), history, source)
         if c:
             c["note"], c["note_source"] = template_note(c), "template"
             out.append(c)
@@ -166,7 +178,8 @@ def _executive_cards(review: dict, answers: list[dict], histories: dict) -> list
         for measure in ANSWER_MEASURES:
             values = [r["values"].get(measure.id) for r in rows if r["values"].get(measure.id) is not None]
             averaged[measure.id] = mean(values) if values else None
-        comparisons = _comparisons(averaged, sources, speaker, histories)
+        voice_history = next((r["voice_history"] for r in rows if r.get("voice_history") is not None), None)
+        comparisons = _comparisons(averaged, sources, speaker, histories, voice_history)
         own = [x for x in review["exchanges"] if x.get("primary_executive") == speaker]
         dodge = next((m for m in review.get("exec_metrics") or [] if m["executive"] == speaker and m["metric"] == "deflection_rate"), None)
         if dodge and dodge.get("value") is not None:
@@ -218,17 +231,18 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
     export = real_voice(review["call_id"]) if analyzed else None
     answers, exchanges = [], []
     for exchange in review["exchanges"]:
-        speaker, values, sources, audio_url = _measure(ticker, review, exchange, export)
-        measures = _comparisons(values, sources, speaker, histories)
-        answers.append({"speaker": speaker, "values": values, "sources": sources})
-        voice_z = max((abs(c["z"]) for c in measures if c["group"] == "voice" and c["z"] is not None), default=0.0)
+        speaker, values, sources, audio_url, voice_history = _measure(ticker, review, exchange, export)
+        measures = _comparisons(values, sources, speaker, histories, voice_history)
+        answers.append({"speaker": speaker, "values": values, "sources": sources, "voice_history": voice_history})
+        voice_z = max((abs(c["z"]) for c in measures if c["group"] == "voice" and c["z"] is not None
+                       and BY_ID[c["metric"]].headline), default=0.0)
         exchanges.append({**exchange, "speaker": speaker, "audio_url": audio_url, "measures": measures,
                           "listen_score": round(VERDICT_WEIGHT.get(exchange["verdict"], 0) + 0.6 * voice_z, 3)})
 
     top = []
     for x in exchanges:
         for c in x["measures"]:
-            if c["z"] is not None and c["flag"] in ("unusual", "notable"):
+            if c["z"] is not None and c["flag"] in ("unusual", "notable") and BY_ID[c["metric"]].headline:
                 top.append({**c, "exchange_id": x["exchange_id"], "order": x["order"], "speaker": x["speaker"]})
     top.sort(key=lambda c: -abs(c["z"]))
 
@@ -244,7 +258,7 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
     return {
         "schema": "trader-brief-v1",
         "ticker": ticker,
-        "company": {"ticker": ticker, "name": (listed or {}).get("name") or review["company"],
+        "company": {"ticker": ticker, "name": review["company"] if analyzed else (listed or {}).get("name") or review["company"],
                     "sector": (listed or {}).get("sector"), "industry": (listed or {}).get("industry"),
                     "in_sp500": bool(listed)},
         "analyzed": analyzed,

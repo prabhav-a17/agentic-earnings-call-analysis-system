@@ -59,14 +59,19 @@ def test_real_voice_export_replaces_the_sample_values(tmp_path, monkeypatch):
     voice_dir.mkdir()
     brief = builder.build_brief("ACME", review_dir=tmp_path)
     first_id = brief["exchanges"][0]["exchange_id"]
+    history = {"speaking_rate": {"values": [140.0, 142.0, 139.0, 141.0, 143.0, 140.0], "calls": ["a", "a", "a", "b", "b", "b"]}}
     (voice_dir / f"{ids[-1]}.json").write_text(json.dumps({"exchanges": {first_id: {
-        "metrics": {"speaking_rate": 151.0, "pause_rate": 12.0}, "audio_url": "/api/calls/x/segments/y/review-audio"}}}))
+        "metrics": {"speaking_rate": 151.0, "pause_rate": 12.0}, "history": history,
+        "audio_url": "/api/brief/audio/acme-q3/x"}}}))
     monkeypatch.setattr(measures, "VOICE_DIR", voice_dir)
     brief = builder.build_brief("ACME", review_dir=tmp_path)
     row = brief["exchanges"][0]
     voice = [c for c in row["measures"] if c["group"] == "voice"]
     assert {c["source"] for c in voice} == {"real"} and {c["metric"] for c in voice} == {"speaking_rate", "pause_rate"}
-    assert row["audio_url"].endswith("review-audio") and brief["data"]["voice"] == "mixed"
+    pace = next(c for c in voice if c["metric"] == "speaking_rate")
+    assert pace["n_prior"] == 6 and abs(pace["usual"] - 140.8333) < 1e-3
+    assert pace["z"] == 1.69 and pace["flag"] == "notable"  # (151 - 140.8) / the 6 words/min minimum spread
+    assert row["audio_url"].startswith("/api/brief/audio/") and brief["data"]["voice"] == "mixed"
 
 
 def test_note_checks_reject_invented_numbers_feelings_and_long_notes():
@@ -127,18 +132,40 @@ def test_brief_api(tmp_path, monkeypatch):
     assert client.get("/api/brief/ACME/notes", params={"scope": "nonsense"}).status_code == 400
 
 
-def test_voice_export_matches_database_answers_by_their_words():
-    from earnings_signal.brief.voice_export import match_answers
-    exchanges = [{"exchange_id": "x1", "primary_executive": "CFO", "answer_turns": [
-                     {"speaker": "CFO", "text": "Gross margin should be about 72 percent next quarter on better mix."}]},
-                 {"exchange_id": "x2", "primary_executive": "CEO", "answer_turns": [
-                     {"speaker": "CEO", "text": "We do not guide beyond the current quarter."}]}]
-    report = {"call": {"segments": {"s1": {"text": "gross margin should be about 72 percent next quarter on better mix"},
-                                    "s2": {"text": "completely unrelated words about weather"}},
-                       "audio": {"turns": [
-                           {"segment_id": "s1", "section": "management_answer", "audio_url": "/clip/s1",
-                            "metrics": {"speaking_rate": {"value": 150.0}, "made_up": {"value": 1.0}}},
-                           {"segment_id": "s2", "section": "management_answer", "metrics": {"speaking_rate": {"value": 99.0}}}]}}}
-    matches = match_answers(exchanges, report)
-    assert set(matches) == {"x1"} and matches["x1"]["metrics"] == {"speaking_rate": 150.0}
-    assert matches["x1"]["audio_url"] == "/clip/s1"
+def _voice_db(path):
+    import sqlite3
+    db = sqlite3.connect(path)
+    db.executescript("""
+        create table earnings_calls (id text, call_date text);
+        create table audio_files (id text, call_id text, quality_metrics text);
+        create table transcript_segments (id text, call_id text, speaker_name text, text text, sequence_number int, segment_type text);
+        create table acoustic_features (call_id text, segment_id text, audio_file_id text, name text, value real,
+                                        start_time real, end_time real, quality_flag text);
+    """)
+    db.executemany("insert into earnings_calls values (?, ?)", [("old", "2026-01-01"), ("acme-now", "2026-08-01")])
+    for call, n in (("old", 6), ("acme-now", 1)):
+        db.execute("insert into audio_files values (?, ?, ?)", (f"a-{call}", call, '{"standardized_path": "/elsewhere/x.wav"}'))
+        for i in range(n):
+            sid = f"{call}-s{i}"
+            text = "Gross margin should be about 72 percent next quarter on better mix." if call == "acme-now" else f"Earlier answer {i} about demand."
+            db.execute("insert into transcript_segments values (?, ?, ?, ?, ?, ?)", (sid, call, "CFO", text, i, "management_answer"))
+            for name, value in (("speaking_rate", 150.0 + i), ("pitch_mean", 180.0)):
+                db.execute("insert into acoustic_features values (?, ?, ?, ?, ?, ?, ?, ?)",
+                           (call, sid, f"a-{call}", name, value, 10.0 * i, 10.0 * i + 8, "text_audio_aligned"))
+    db.commit()
+
+
+def test_database_export_matches_answers_and_carries_their_history(tmp_path):
+    from earnings_signal.brief.voice_db import VoiceDatabase, export_call
+    _voice_db(tmp_path / "db.sqlite")
+    review = {"call_id": "acme-now", "call_date": "2026-08-01", "exchanges": [
+        {"exchange_id": "x1", "primary_executive": "CFO", "answer_turns": [
+            {"speaker": "CFO", "text": "Gross margin should be about 72 percent next quarter on better mix."}]},
+        {"exchange_id": "x2", "primary_executive": "CEO", "answer_turns": [{"speaker": "CEO", "text": "Unrelated words entirely."}]}]}
+    exported = export_call(VoiceDatabase(tmp_path / "db.sqlite", tmp_path), review)
+    assert set(exported["exchanges"]) == {"x1"}
+    row = exported["exchanges"]["x1"]
+    assert row["metrics"] == {"speaking_rate": 150.0, "pitch_mean": 180.0}  # no recording here, so no Rahil measures
+    assert len(row["history"]["speaking_rate"]["values"]) == 6 and set(row["history"]["speaking_rate"]["calls"]) == {"old"}
+    assert row["window"] == {"start": 0.0, "end": 8.0} and row["audio_url"] == "/api/brief/audio/acme-now/x1"
+    assert export_call(VoiceDatabase(tmp_path / "db.sqlite", tmp_path), {**review, "call_id": "missing"}) is None

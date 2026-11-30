@@ -1,5 +1,5 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import type { CallIndexEntry, CallReview, Evaluation, Job, Status } from "./types";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import type { Brief, BriefStatus, CallIndexEntry, CallReview, CompanyHit, Evaluation, Job, NotesReply, Status } from "./types";
 
 /** Distinguishes "the local server isn't running" from an error the server reported. */
 export class ApiError extends Error {
@@ -119,5 +119,54 @@ export function useJob(jobId: string | null) {
       return status === "done" || status === "error" ? false : 1000;
     },
     retry: 2,
+  });
+}
+
+/* ---------- Trader brief ---------- */
+
+export function useBrief(ticker: string | undefined, callId: string | null) {
+  return useQuery({
+    queryKey: ["brief", ticker, callId],
+    queryFn: ({ signal }) =>
+      getJson<Brief>(`/api/brief/${encodeURIComponent(ticker ?? "")}${callId ? `?call_id=${encodeURIComponent(callId)}` : ""}`, signal),
+    enabled: Boolean(ticker),
+    retry,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useCompanies(query: string) {
+  return useQuery({
+    queryKey: ["companies", query],
+    queryFn: ({ signal }) => getJson<{ companies: CompanyHit[] }>(`/api/brief/companies?q=${encodeURIComponent(query)}&limit=8`, signal),
+    select: (data) => data.companies,
+    staleTime: 5 * 60_000,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+}
+
+/** Local Llama notes for one answer or executive; the page shows template notes until these arrive. */
+export function useNotes(ticker: string, callId: string, scope: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["notes", ticker, callId, scope],
+    queryFn: ({ signal }) =>
+      getJson<NotesReply>(
+        `/api/brief/${encodeURIComponent(ticker)}/notes?call_id=${encodeURIComponent(callId)}&scope=${encodeURIComponent(scope)}`,
+        signal,
+      ),
+    enabled,
+    staleTime: Infinity,
+    retry: 0,
+  });
+}
+
+export function useBriefStatus() {
+  return useQuery({
+    queryKey: ["brief-status"],
+    queryFn: ({ signal }) => getJson<BriefStatus>("/api/brief/status", signal),
+    refetchInterval: 20_000,
+    retry: 0,
   });
 }
