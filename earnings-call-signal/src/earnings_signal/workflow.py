@@ -78,8 +78,9 @@ def build_batch_commands(call_ids: list[str], retrospective: bool = False,
                          python: str = sys.executable,
                          replay_local_inputs: bool = False,
                          diarization_model: Path | None = None,
-                         process_calls: bool = False, transcribe: bool = False) -> list[list[str]]:
-    """Build the ordered per-call baseline/signal steps and final validation step."""
+                         process_calls: bool = False, transcribe: bool = False,
+                         features_only: bool = False) -> list[list[str]]:
+    """Build per-call processing commands, optionally without experimental scoring."""
     commands: list[list[str]] = []
     if replay_local_inputs:
         process_command = [python, "scripts/process_podscan_history.py", "--transcribe"]
@@ -94,16 +95,19 @@ def build_batch_commands(call_ids: list[str], retrospective: bool = False,
             if diarization_model is not None and not replay_local_inputs:
                 command.extend(["--diarization-model", str(diarization_model)])
             commands.append(command)
-        for script in ("calculate_baselines.py", "generate_signal.py"):
+        scripts = ("calculate_baselines.py",) if features_only else (
+            "calculate_baselines.py", "generate_signal.py")
+        for script in scripts:
             command = [python, f"scripts/{script}", "--call-id", call_id]
             if retrospective:
                 command.append("--retrospective")
             commands.append(command)
-    validation = [python, "scripts/validate_signals.py"]
-    if returns_csv is not None:
-        validation.extend(["--returns-csv", str(returns_csv),
-                           "--train-fraction", str(train_fraction)])
-    commands.append(validation)
+    if not features_only:
+        validation = [python, "scripts/validate_signals.py"]
+        if returns_csv is not None:
+            validation.extend(["--returns-csv", str(returns_csv),
+                               "--train-fraction", str(train_fraction)])
+        commands.append(validation)
     return commands
 
 

@@ -85,6 +85,8 @@ def main() -> None:
                         help="reimport available local PDFs, rerun local audio checks and Whisper, and refresh features")
     parser.add_argument("--process-calls", action="store_true",
                         help="run audio quality checks and transcript features for selected registered calls")
+    parser.add_argument("--features-only", action="store_true",
+                        help="extract descriptive features and baselines without generating a composite signal")
     parser.add_argument("--transcribe", action="store_true",
                         help="also run local Whisper (requires --process-calls and data/models/base.pt)")
     parser.add_argument("--diarization-model", type=Path,
@@ -166,6 +168,7 @@ def main() -> None:
         call_ids, args.retrospective, returns_csv, args.train_fraction, sys.executable,
         process_calls=args.process_calls, transcribe=args.transcribe,
         diarization_model=diarization_path,
+        features_only=args.features_only,
     )
     def run_batch_command(command, index, total):
         print(f"[{index}/{total}] {' '.join(command[1:4])}", flush=True)

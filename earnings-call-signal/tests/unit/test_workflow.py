@@ -21,6 +21,15 @@ def test_batch_workflow_builds_chronological_analysis_and_validation_commands():
     ]
 
 
+def test_features_only_workflow_skips_composite_signal_and_return_validation():
+    commands = build_batch_commands(["call-a"], process_calls=True, features_only=True,
+                                    python="python-test")
+    assert commands == [
+        ["python-test", "scripts/process_registered_call.py", "--call-id", "call-a"],
+        ["python-test", "scripts/calculate_baselines.py", "--call-id", "call-a"],
+    ]
+
+
 def test_local_replay_runs_only_stored_transcripts_and_local_whisper():
     commands = build_batch_commands(["call-a"], replay_local_inputs=True, python="python-test")
     assert commands[:2] == [

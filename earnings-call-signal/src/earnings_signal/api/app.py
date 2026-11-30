@@ -290,8 +290,16 @@ def ticker_research_status(run_id: str):
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(404, "research run not found") from exc
-    q_and_a_reviews, contradictions = [], []
+    q_and_a_reviews, contradictions, feature_comparisons = [], [], []
     for call_id in state.get("call_ids") or []:
+        baseline_files = sorted((ROOT / "data/outputs").glob(
+            f"{call_id}_baselines_*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+        if baseline_files:
+            try:
+                baseline = json.loads(baseline_files[0].read_text(encoding="utf-8"))
+                feature_comparisons.extend(baseline.get("features") or [])
+            except (OSError, json.JSONDecodeError):
+                pass
         candidates = sorted((ROOT / "data/processed").glob(
             f"{call_id}_linguistic_assessments_*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
         if not candidates:
@@ -319,6 +327,10 @@ def ticker_research_status(run_id: str):
                     "call_id": call_id, "method": artifact.get("method"),
                     "question": question.text, "answer": answer.text,
                     "speaker": answer.speaker_name,
+                    "answer_start": answer.start_time,
+                    "answer_end": answer.end_time,
+                    "audio_url": (f"/api/calls/{call_id}/segments/{answer.id}/review-audio"
+                                  if answer.start_time is not None and answer.end_time is not None else None),
                     "directness_score": assessment.get("directness_score"),
                     "evasion_score": assessment.get("evasion_score"),
                     "hedging_score": assessment.get("hedging_score"),
@@ -330,6 +342,7 @@ def ticker_research_status(run_id: str):
                 })
     state["q_and_a_reviews"] = q_and_a_reviews
     state["potential_inconsistencies"] = contradictions
+    state["feature_comparisons"] = feature_comparisons
     return state
 
 

@@ -91,13 +91,13 @@ def main() -> None:
         if not calls:
             record.update(status="failed", failure="no calls were imported for this ticker")
         else:
-            command = [args.python, "scripts/run_research_pipeline.py", "--process-calls"]
+            command = [args.python, "scripts/run_research_pipeline.py", "--process-calls", "--features-only"]
             for call_id in calls:
                 command.extend(["--call-id", call_id])
             # Source ingestion already ran Whisper for selected calls. Running it
             # again here used a second cache key and could double the CPU time.
             process_code, process_output = run_streamed(command, "features")
-            record["steps"].append({"name": "audio_transcript_features_and_review_artifacts",
+            record["steps"].append({"name": "descriptive_features_and_review_artifacts",
                                     "command": command, "call_ids": calls,
                                     "return_code": process_code,
                                     "stdout_tail": process_output[-8000:]})
