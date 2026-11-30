@@ -127,6 +127,7 @@ def run_baseline_pipeline(
     max_silence_fraction_delta: float = 0.2,
     allow_retrospective_sources: bool = False,
     linguistic_method: str = "local_rules_v1",
+    allow_transcript_name_baseline: bool = False,
 ) -> dict:
     """Persist one baseline per management speaker and feature; return z-scores separately."""
     if minimum_observations < 2:
@@ -168,6 +169,7 @@ def run_baseline_pipeline(
                     audio_shift = False
                     retrospective_used = False
                     unverified_history_excluded = False
+                    transcript_name_history_used = False
                     for old_call in older_calls:
                         matches = [old for old in by_call.get(old_call.id, [])
                                    if _speaker_name(old.name) == name_key and old.role == speaker.role]
@@ -175,7 +177,9 @@ def run_baseline_pipeline(
                             continue
                         if matches[0].identity_confidence is None or matches[0].identity_confidence < 0.8:
                             unverified_history_excluded = True
-                            continue
+                            if not allow_transcript_name_baseline:
+                                continue
+                            transcript_name_history_used = True
                         value, old_audio, late_source = _feature_value(
                             db, old_call.id, matches[0].id, kind, name, target.call_date,
                             allow_retrospective_sources, linguistic_method)
@@ -194,13 +198,20 @@ def run_baseline_pipeline(
                     if speaker.identity_confidence is None or speaker.identity_confidence < 0.8:
                         flags.append("speaker_identity_unverified")
                     if unverified_history_excluded:
-                        flags.append("unverified_historical_speaker_excluded")
+                        flags.append("unverified_historical_speaker_included_for_exploratory_comparison"
+                                     if transcript_name_history_used else
+                                     "unverified_historical_speaker_excluded")
+                    if transcript_name_history_used:
+                        flags.append("transcript_name_history_used_voice_unverified")
                     if audio_shift:
                         flags.append("audio_quality_changed")
                     if retrospective_used:
                         flags.append("retrospective_source")
-                    blocked_comparisons = {"role_changed", "speaker_identity_unverified",
-                                           "audio_quality_changed", "retrospective_source"}
+                    blocked_comparisons = {"role_changed", "audio_quality_changed"}
+                    if not allow_transcript_name_baseline:
+                        blocked_comparisons.add("speaker_identity_unverified")
+                    if not allow_retrospective_sources:
+                        blocked_comparisons.add("retrospective_source")
                     z_score = (None if blocked_comparisons.intersection(flags)
                                else result.z_score)
                     feature_name = f"{kind}:{name}"
@@ -212,6 +223,7 @@ def run_baseline_pipeline(
                         "minimum_observations": minimum_observations,
                         "max_silence_fraction_delta": max_silence_fraction_delta,
                         "allow_retrospective_sources": allow_retrospective_sources,
+                        "allow_transcript_name_baseline": allow_transcript_name_baseline,
                         "linguistic_method": linguistic_method,
                     }
                     revision = sha256(json.dumps(revision_payload, sort_keys=True).encode()).hexdigest()[:16]
@@ -243,10 +255,15 @@ def run_baseline_pipeline(
                         "historical_standard_deviation": result.standard_deviation,
                         "z_score": z_score, "observation_count": result.observation_count,
                         "source_call_ids": result.source_call_ids, "quality_flags": flags,
+                        "comparison_basis": ("transcript speaker name and role; voice identity not verified"
+                                             if allow_transcript_name_baseline else "verified speaker identity"),
                         "baseline_id": baseline_id,
                     })
-    blocked_comparisons = {"role_changed", "speaker_identity_unverified",
-                          "audio_quality_changed", "retrospective_source"}
+    blocked_comparisons = {"role_changed", "audio_quality_changed"}
+    if not allow_transcript_name_baseline:
+        blocked_comparisons.add("speaker_identity_unverified")
+    if not allow_retrospective_sources:
+        blocked_comparisons.add("retrospective_source")
     retrospective_used = any("retrospective_source" in item["quality_flags"] for item in output)
     quality_gated = any(
         item["observation_count"] >= minimum_observations and
@@ -262,6 +279,9 @@ def run_baseline_pipeline(
                    "available" if any(item["z_score"] is not None for item in output) else
                    "quality_gated" if quality_gated else "insufficient_history"),
         "allow_retrospective_sources": allow_retrospective_sources,
+        "allow_transcript_name_baseline": allow_transcript_name_baseline,
+        "comparison_basis": ("transcript speaker name and role; voice identity not verified"
+                             if allow_transcript_name_baseline else "verified speaker identity"),
         "features": output,
         "signal_status": "not_generated_phase_5",
     }

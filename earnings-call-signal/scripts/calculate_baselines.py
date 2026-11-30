@@ -20,6 +20,8 @@ def main() -> None:
     parser.add_argument("--call-id", default="nvda-fy2027q3-20261117")
     parser.add_argument("--retrospective", action="store_true",
                         help="Include prior sources collected after the target call, flagged as unverified")
+    parser.add_argument("--allow-transcript-name-baseline", action="store_true",
+                        help="Build exploratory name/role-matched comparisons without voice identity verification")
     args = parser.parse_args()
     config = load_config(ROOT / "configs/signal_config.yaml")
     url = config.paths.database_url
@@ -33,6 +35,7 @@ def main() -> None:
         config.baseline.minimum_observations,
         config.baseline.max_silence_fraction_delta,
         allow_retrospective_sources=args.retrospective,
+        allow_transcript_name_baseline=args.allow_transcript_name_baseline,
         linguistic_method=get_linguistic_provider(
             config.models.linguistic, config.models.linguistic_model,
             config.models.ollama_base_url, config.models.linguistic_timeout_seconds

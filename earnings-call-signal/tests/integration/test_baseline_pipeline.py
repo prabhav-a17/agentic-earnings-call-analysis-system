@@ -115,6 +115,24 @@ def test_unverified_historical_speaker_is_excluded_from_baseline(tmp_path):
     assert "unverified_historical_speaker_excluded" in row["quality_flags"]
 
 
+def test_name_matched_baseline_is_available_as_exploratory_when_voice_is_unverified(tmp_path):
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'name_matched.db'}")
+    create_schema(engine)
+    sessions = session_factory(engine)
+    with sessions.begin() as db:
+        db.add(Company(id="nvda", ticker="NVDA", name="NVIDIA"))
+        for index, value in enumerate([1.0, 2.0, 3.0], start=1):
+            _call(db, f"old-{index}", index, value)
+        _call(db, "current", 10, 4.0)
+    output = run_baseline_pipeline(sessions, "current", 3,
+                                   allow_transcript_name_baseline=True)
+    row = next(item for item in output["features"] if item["feature_name"] == "linguistic:hedging")
+    assert row["observation_count"] == 3
+    assert row["z_score"] is not None
+    assert "speaker_identity_unverified" in row["quality_flags"]
+    assert row["comparison_basis"] == "transcript speaker name and role; voice identity not verified"
+
+
 def test_baseline_uses_recorded_rss_publication_time_for_historical_audio(tmp_path):
     engine = create_db_engine(f"sqlite:///{tmp_path / 'rss_availability.db'}")
     create_schema(engine)

@@ -101,6 +101,8 @@ def build_batch_commands(call_ids: list[str], retrospective: bool = False,
             command = [python, f"scripts/{script}", "--call-id", call_id]
             if retrospective:
                 command.append("--retrospective")
+            if features_only and script == "calculate_baselines.py":
+                command.extend(["--retrospective", "--allow-transcript-name-baseline"])
             commands.append(command)
     if not features_only:
         validation = [python, "scripts/validate_signals.py"]

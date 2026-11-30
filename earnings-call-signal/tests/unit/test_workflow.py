@@ -26,7 +26,8 @@ def test_features_only_workflow_skips_composite_signal_and_return_validation():
                                     python="python-test")
     assert commands == [
         ["python-test", "scripts/process_registered_call.py", "--call-id", "call-a"],
-        ["python-test", "scripts/calculate_baselines.py", "--call-id", "call-a"],
+        ["python-test", "scripts/calculate_baselines.py", "--call-id", "call-a",
+         "--retrospective", "--allow-transcript-name-baseline"],
     ]
 
 
