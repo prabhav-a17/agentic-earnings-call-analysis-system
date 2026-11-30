@@ -144,11 +144,47 @@ class ScoredCall:
         return call_stats(self.meta["call_id"], self.meta["fiscal_quarter"], self.meta["call_date"], self.exchanges)
 
 
+def known_people(calls: list["ScoredCall"]) -> dict[str, dict]:
+    """Titles and firms seen for each person on any call, for transcripts whose header lacks them."""
+    known: dict[str, dict] = {}
+    for call in sorted(calls, key=lambda c: c.meta["call_date"]):
+        for name, info in call.participants.items():
+            entry = known.setdefault(name, {})
+            for key in ("role", "title", "firm"):
+                if info.get(key):
+                    entry[key] = info[key]
+    return known
+
+
+def backfill_people(call: "ScoredCall", known: dict[str, dict]) -> "ScoredCall":
+    """Fill a missing analyst firm or executive title from the same person on other calls."""
+    if not known:
+        return call
+    exchanges = []
+    for exchange in call.exchanges:
+        update = {}
+        if not exchange.firm and exchange.analyst and known.get(exchange.analyst, {}).get("firm"):
+            update["firm"] = known[exchange.analyst]["firm"]
+        turns = [turn if turn.title or not known.get(turn.speaker, {}).get("title")
+                 else turn.model_copy(update={"title": known[turn.speaker]["title"]}) for turn in exchange.answer_turns]
+        if turns != exchange.answer_turns:
+            update["answer_turns"] = turns
+        exchanges.append(exchange.model_copy(update=update) if update else exchange)
+    participants = dict(call.participants)
+    for exchange in exchanges:
+        for turn in exchange.answer_turns:
+            if turn.speaker not in participants and turn.title:
+                participants[turn.speaker] = {"role": "management", "title": turn.title, "firm": None}
+    return ScoredCall(call.meta, exchanges, participants, call.transcript_format)
+
+
 def assemble(calls: list[ScoredCall], market_csv: Path | None = MARKET_CSV, origin: str = "library",
              history_calls: list[ScoredCall] | None = None, root: Path = ROOT) -> dict[str, CallReview]:
     """Build reports. History and the pressure grid only ever use calls dated on or before each
     report's call (earlier calls only, for the history baseline)."""
     market = load_market_context(market_csv)
+    known = known_people(list(history_calls or []) + list(calls))
+    calls = [backfill_people(call, known) for call in calls]
     pool = {call.meta["call_id"]: call for call in (history_calls or [])}
     pool.update({call.meta["call_id"]: call for call in calls})
     stats = {call_id: call.stats for call_id, call in pool.items()}

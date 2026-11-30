@@ -38,13 +38,19 @@ def main() -> int:
 
     items = []
     calls_used = []
+    paired_calls = []
+    firms: dict[str, str] = {}
     for meta in load_manifest(args.manifest):
         if not (ROOT / meta["path"]).exists():
             print(f"skip {meta['fiscal_quarter']}: transcript not downloaded")
             continue
         paired = pair_call(meta, ROOT)
+        paired_calls.append((meta, paired))
+        firms.update({name: info["firm"] for name, info in paired.participants.items() if info.get("firm")})
+    for meta, paired in paired_calls:
         calls_used.append(meta["fiscal_quarter"])
         for raw in paired.raws:
+            raw.firm = raw.firm or firms.get(raw.analyst or "")
             rules = rules_assessment(raw, meta["call_id"])[0]
             items.append({"exchange_id": raw.exchange_id, "call_id": meta["call_id"],
                           "fiscal_quarter": meta["fiscal_quarter"], "analyst": raw.analyst, "firm": raw.firm,

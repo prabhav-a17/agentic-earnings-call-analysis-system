@@ -210,3 +210,20 @@ def test_ollama_request_uses_schema_context_and_no_thinking(monkeypatch):
     assert sent[0]["think"] is False and "think" not in sent[1]
     assert sent[1]["format"] == {"type": "object"}
     assert sent[1]["options"]["temperature"] == 0 and sent[1]["options"]["num_ctx"] == 8192
+
+
+def test_missing_titles_and_firms_are_borrowed_from_other_calls(tmp_path):
+    with_header = paired("acme-1", "2026-02-01", "Q1")
+    bare = pair_call_text(meta("acme-2", "2026-05-01", "Q2"), SAMPLE, "application/pdf")
+    bare.participants = {}
+    for raw in bare.raws:
+        raw.firm = None
+        raw.answer_turns = [turn.model_copy(update={"title": None}) for turn in raw.answer_turns]
+    calls = []
+    for p in (with_header, bare):
+        exchanges = score_paired(p, ExchangeScorer(None, "Acme", "ACME"), tmp_path)
+        calls.append(ScoredCall(p.meta, exchanges, p.participants, p.transcript_format))
+    report = assemble(calls, None)["acme-2"]
+    assert report.exchanges[0].firm == "Example Securities LLC"
+    assert report.exchanges[0].answer_turns[0].title == "Executive Vice President & Chief Financial Officer"
+    assert {e.name: e.role for e in report.executives}["Jordan Lee"] == "CFO"
