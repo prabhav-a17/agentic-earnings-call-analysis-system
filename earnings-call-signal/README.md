@@ -7,13 +7,11 @@ An evidence-supported, company-level earnings-call research system. **The proces
 Pick or upload an earnings call and see, for every analyst question, whether management answered it, with a quote checked against the transcript, plus how each executive departed from their own earlier calls and which topics analysts kept pressing. It runs entirely on one computer with an open-source model (Qwen3 through Ollama, no API key) and falls back to the keyword rules when the model is not running. It makes no prediction about returns.
 
 ```bash
-ollama pull qwen3:8b                          # once; install Ollama from ollama.com
-python scripts/fetch_review_transcripts.py    # transcripts stay in ignored data/raw/
-python scripts/build_review_library.py        # judges every exchange; resumable
-python scripts/run_review_app.py              # http://127.0.0.1:8000/review
+ollama serve                    # in its own tab; install Ollama from ollama.com
+python scripts/run_all.py       # transcripts -> scoring -> automated evaluation -> app
 ```
 
-The full guide, including the blind labeling evaluation (`export_labeling_sheet.py`, `score_labeling.py`), is in [docs/REVIEW_COPILOT.md](docs/REVIEW_COPILOT.md).
+The evaluation needs no human labels: three open-source models from different families judge every exchange (agreement), a placebo test pairs questions with unrelated answers, and a sampling re-run checks stability. The full guide is in [docs/REVIEW_COPILOT.md](docs/REVIEW_COPILOT.md).
 
 ## Technology stack
 

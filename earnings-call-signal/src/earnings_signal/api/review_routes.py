@@ -22,7 +22,7 @@ from earnings_signal.review.schema import CallReview
 
 STATIC = Path(__file__).resolve().parent / "static"
 UPLOAD_DIR = ROOT / "data/processed/review_uploads"
-EVALUATION_JSON = ROOT / "data/outputs/labeling/agreement.json"
+EVALUATION_JSON = ROOT / "data/outputs/evaluation/evaluation.json"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 ASSETS = {"review.css": "text/css", "review.js": "application/javascript"}
 _CALL_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,120}$")

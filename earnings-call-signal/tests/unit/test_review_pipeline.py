@@ -248,3 +248,53 @@ def test_role_labels():
     assert short_role("Interim Chief Executive Officer, and Executive Vice President and Chief Financial Officer") == "Interim CEO & CFO"
     assert short_role("Co-Founder, President, Chief Executive Officer & Director") == "CEO"
     assert short_role("Chairman of the Board of Directors") == "Chair"
+
+
+def test_placebo_pairs_cross_calls_and_prefer_unrelated_topics():
+    from earnings_signal.review.evaluation import placebo_pairs
+    a = paired("acme-1", "2026-02-01", "Q1")
+    b = paired("acme-2", "2026-05-01", "Q2")
+    items = [(a.meta, raw) for raw in a.raws] + [(b.meta, raw) for raw in b.raws]
+    pairs = placebo_pairs(items, seed=1)
+    assert len(pairs) == len(items)
+    by_id = {raw.exchange_id: (meta, raw) for meta, raw in items}
+    for meta, placebo, donor_id in pairs:
+        donor_meta, donor = by_id[donor_id]
+        assert donor_meta["call_id"] != meta["call_id"]
+        assert placebo.answer_turns == donor.answer_turns and placebo.exchange_id.startswith("placebo-")
+        assert placebo.question == by_id[placebo.exchange_id.removeprefix("placebo-")][1].question
+    assert [p[2] for p in pairs] == [p[2] for p in placebo_pairs(items, seed=1)]
+
+
+def test_evaluation_metrics_from_model_judges(tmp_path):
+    from earnings_signal.review.evaluation import evaluation_metrics, summary_table
+
+    class Judge(FakeLLM):
+        def __init__(self, name, verdict_for_china):
+            super().__init__([])
+            self.model_version = name
+            self.verdict_for_china = verdict_for_china
+
+        def chat_json(self, messages, schema):
+            self.calls += 1
+            text = messages[-1]["content"]
+            question = text.split("<question>")[1].split("</question>")[0]
+            answer = text.split("<answer>")[1]
+            quote = answer.split(": ", 1)[1].split(".")[0].strip()
+            verdict = self.verdict_for_china if "China" in question else "answered"
+            return json.dumps({"sub_questions": [{"question": "q", "verdict": verdict}], "evidence": [quote],
+                               "deflection_types": [] if verdict == "answered" else ["pivot"],
+                               "asks_number": False, "gives_number": False, "reason": "r"})
+
+    p = paired()
+    judges = {}
+    for name, china in (("m1", "deflected"), ("m2", "deflected"), ("m3", "partial")):
+        judges[name] = {x.exchange_id: x for x in score_paired(p, ExchangeScorer(Judge(name, china), "Acme", "ACME"), tmp_path)}
+    placebo = {f"placebo-{k}": v.model_copy(update={"verdict": "deflected"}) for k, v in judges["m1"].items()}
+    result = evaluation_metrics(judges, "m1", placebo, judges["m2"], "temperature 0.7")
+    assert result["items_all_judges"] == 4
+    assert result["agreement"]["all_agree_share"] == 0.75
+    assert result["leave_one_out"]["m1"]["accuracy"] == 1.0
+    assert result["placebo"]["verdict_shares"]["deflected"] == 1.0
+    assert result["stability"]["same_verdict_share"] == 1.0
+    assert "Fleiss kappa" in summary_table(result)

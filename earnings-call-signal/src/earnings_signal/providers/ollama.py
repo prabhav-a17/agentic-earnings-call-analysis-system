@@ -24,9 +24,11 @@ class OllamaChat:
     """Chat with a local model and get back JSON text that matches a schema."""
 
     def __init__(self, model: str = DEFAULT_MODEL, host: str | None = None, num_ctx: int = 8192,
-                 timeout: float = 600.0, think: bool = False, seed: int = 8803):
+                 timeout: float = 600.0, think: bool = False, seed: int = 8803, temperature: float = 0.0):
         self.model = model
-        self.model_version = f"ollama:{model}"
+        self.temperature = temperature
+        # Sampling runs are cached separately from the deterministic run.
+        self.model_version = f"ollama:{model}" if temperature == 0 else f"ollama:{model}@t{temperature}-s{seed}"
         self.host = (host or os.environ.get("OLLAMA_HOST") or DEFAULT_HOST).rstrip("/")
         if not self.host.startswith("http"):
             self.host = "http://" + self.host
@@ -51,7 +53,7 @@ class OllamaChat:
     def chat_json(self, messages: list[dict], schema: dict) -> str:
         payload = {"model": self.model, "messages": messages, "stream": False, "format": schema,
                    "keep_alive": "30m",
-                   "options": {"temperature": 0, "num_ctx": self.num_ctx, "seed": self.seed}}
+                   "options": {"temperature": self.temperature, "num_ctx": self.num_ctx, "seed": self.seed}}
         if self._send_think:
             payload["think"] = self.think
         try:
@@ -82,3 +84,23 @@ def ollama_status(model: str = DEFAULT_MODEL, host: str | None = None) -> dict:
     wanted = {model, model if ":" in model else model + ":latest"}
     return {"running": True, "model_available": bool(names & wanted), "host": base,
             "models": sorted(names)}
+
+
+def ollama_pull(model: str, host: str | None = None, timeout: float = 3600.0) -> None:
+    """Download a model through the local server (no-op when it is already present)."""
+    if ollama_status(model, host).get("model_available"):
+        return
+    base = (host or os.environ.get("OLLAMA_HOST") or DEFAULT_HOST).rstrip("/")
+    if not base.startswith("http"):
+        base = "http://" + base
+    request = urllib.request.Request(base + "/api/pull", data=json.dumps({"model": model, "stream": False}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as error:
+        raise OllamaError(f"Could not pull {model}: HTTP {error.code} {error.read().decode('utf-8', 'replace')[:300]}") from error
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        raise OllamaError(f"Could not pull {model}: {error}") from error
+    if body.get("status") != "success" and not ollama_status(model, host).get("model_available"):
+        raise OllamaError(f"Pulling {model} did not finish: {body}")
