@@ -19,13 +19,11 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 USABLE_STATUSES = {"verified", "date_mismatch", "duplicate_candidate"}
 EXCLUDED_STATUSES = {"wrong_recording"}
-# A replay cannot exist before the call ends. Earnings calls run about an hour.
-CALL_DURATION_ALLOWANCE = timedelta(minutes=90)
 
 
 def _aware(value: str, field_name: str, call_id: str) -> datetime | None:
@@ -39,31 +37,19 @@ def _aware(value: str, field_name: str, call_id: str) -> datetime | None:
 
 @dataclass(frozen=True)
 class ReviewedCall:
+    """Official call facts from the review. Availability is decided in validation.timing."""
     call_id: str
     ticker: str
     fiscal_quarter: str
     status: str
     event_at: datetime | None
-    published_at: tuple[datetime, ...] = field(default_factory=tuple)
+    publisher_stamps: tuple[str, ...] = field(default_factory=tuple)  # raw feed values, unparsed
     official_source_url: str = ""
+    public_webcast_source_url: str = ""
 
     @property
     def usable(self) -> bool:
         return self.status in USABLE_STATUSES and self.event_at is not None
-
-    @property
-    def available_at(self) -> datetime | None:
-        """Earliest time a replay of the call could have been processed.
-
-        The later of the call's end (start + allowance) and the feed's publication
-        time. Several feeds publish date-only stamps such as midnight UTC on the
-        call date, which fall before the call itself; those never move the time
-        earlier than the end of the call.
-        """
-        if self.event_at is None:
-            return None
-        candidates = [self.event_at + CALL_DURATION_ALLOWANCE, *self.published_at]
-        return max(moment.astimezone(timezone.utc) for moment in candidates)
 
     @property
     def warnings(self) -> list[str]:
@@ -103,12 +89,12 @@ def load_call_review(path: str | Path) -> dict[str, ReviewedCall]:
         if len(events) != 1:
             raise ValueError(f"duplicate rows for {call_id} disagree on the event time")
         status = statuses.pop() if len(statuses) == 1 else "duplicate_candidate"
-        published = tuple(sorted(moment for row in rows
-                                 if (moment := _aware(row.get("podcast_published_at_utc", ""),
-                                                      "podcast_published_at_utc", call_id))))
+        stamps = tuple(row.get("podcast_published_at_utc", "").strip() for row in rows
+                       if (row.get("podcast_published_at_utc") or "").strip())
         reviewed[call_id] = ReviewedCall(
             call_id=call_id, ticker=rows[0]["ticker"].strip().upper(),
             fiscal_quarter=rows[0]["fiscal_quarter"].strip(), status=status,
-            event_at=events.pop(), published_at=published,
-            official_source_url=(rows[0].get("official_source_url") or "").strip())
+            event_at=events.pop(), publisher_stamps=stamps,
+            official_source_url=(rows[0].get("official_source_url") or "").strip(),
+            public_webcast_source_url=(rows[0].get("public_webcast_source_url") or "").strip())
     return reviewed

@@ -67,7 +67,8 @@ def test_asof_eligible_candidate_scores_receive_chronological_return_evaluation(
                                  "forward_return_60d": index / 900,
                                  "forward_return_90d": index / 800})
 
-    monkeypatch.setattr(sys, "argv", ["validate_signals.py", "--returns-csv", str(returns_path)])
+    monkeypatch.setattr(sys, "argv", ["validate_signals.py", "--returns-csv", str(returns_path),
+                                      "--allow-unverified-timing"])
     validator.main()
     capsys.readouterr()
 
@@ -87,7 +88,7 @@ def test_asof_eligible_candidate_scores_receive_chronological_return_evaluation(
     engine.dispose()
 
 
-def test_short_windows_controls_and_call_review_flow_through_validation(tmp_path, monkeypatch, capsys):
+def test_timing_gate_controls_and_call_review_flow_through_validation(tmp_path, monkeypatch, capsys):
     validator = _load_validator()
     monkeypatch.setattr(validator, "ROOT", tmp_path)
     (tmp_path / "configs").mkdir()
@@ -107,7 +108,8 @@ def test_short_windows_controls_and_call_review_flow_through_validation(tmp_path
     with sessions.begin() as db:
         db.add(Company(id="company-test", ticker="TST", name="Test Company"))
         with returns_path.open("w", newline="", encoding="utf-8") as stream:
-            fields = ["signal_id", "forward_return_1d", "forward_return_5d", "forward_return_30d"]
+            fields = ["signal_id", "timing_status", "timing_reasons", "signal_date",
+                      "announcement_reaction_return", "forward_return_1d", "forward_return_5d", "forward_return_30d"]
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
             for index in range(24):
@@ -127,7 +129,11 @@ def test_short_windows_controls_and_call_review_flow_through_validation(tmp_path
                               config_hash="config", validation_status="pending",
                               review_status="needs_more_evidence"))
                 reaction = ((index * 7) % 11 - 5) / 100
-                writer.writerow({"signal_id": signal_id, "forward_return_1d": reaction,
+                status = "ineligible" if index == 23 else "eligible"
+                writer.writerow({"signal_id": signal_id, "timing_status": status,
+                                 "timing_reasons": "call_end_unknown" if status == "ineligible" else "",
+                                 "signal_date": call_day.date().isoformat(),
+                                 "announcement_reaction_return": reaction, "forward_return_1d": reaction / 2,
                                  "forward_return_5d": 0.5 * reaction, "forward_return_30d": reaction / 3})
     monkeypatch.setattr(sys, "argv", ["validate_signals.py", "--returns-csv", str(returns_path),
                                       "--call-review", str(review_path)])
@@ -137,9 +143,10 @@ def test_short_windows_controls_and_call_review_flow_through_validation(tmp_path
         encoding="utf-8"))["historical_research"]
     assert research["excluded_by_call_review"] == [{"call_id": "call-00", "status": "wrong_recording"}]
     assert research["horizons_in_returns_csv"] == [1, 5, 30]
-    assert research["controls"]["raw_return"] == {"5": "forward_return_1d", "30": "forward_return_1d",
-                                                  "60": "forward_return_1d", "90": "forward_return_1d"}
+    assert set(research["controls"]["raw_return"].values()) == {"announcement_reaction_return"}
+    assert research["excluded_by_timing"] == [{"call_id": "call-23", "status": "ineligible",
+                                               "reasons": "call_end_unknown"}]
     combined = research["outcomes"]["raw_return"]["combined"]
     assert [item["horizon_days"] for item in combined] == [1, 5, 30]
-    assert combined[1]["sample_size"] == 23 and combined[1]["control"] == "forward_return_1d"
+    assert combined[1]["sample_size"] == 22 and combined[1]["control"] == "announcement_reaction_return"
     engine.dispose()

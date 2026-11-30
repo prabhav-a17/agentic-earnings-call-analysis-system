@@ -1,8 +1,11 @@
-"""Create offline forward-return labels (1-day reaction, 5-day drift, 30/60/90 days) from local prices.
+"""Create offline forward-return labels (1/5 trading days, 30/60/90 calendar days) from local prices.
 
-Calls listed in data/reference/call_metadata_review.csv use their verified start
-time; calls marked wrong_recording get no returns. Other calls keep the stored
-call date and only the 30/60/90-day windows.
+Windows start at the first close after each signal could have existed, under the
+availability rule in src/earnings_signal/validation/timing.py. Evidence comes from
+data/reference/call_metadata_review.csv (official start times, feed stamps) and from
+this database (recording durations, import times, signal-ready times). Calls whose
+availability cannot be established get no returns and say why; the old date-proxy
+windows are available only with --allow-unverified-timing and are labeled as such.
 """
 
 import argparse
@@ -23,9 +26,14 @@ from earnings_signal.database import create_db_engine, create_schema, session_fa
 from earnings_signal.models import Company, EarningsCall, Signal
 from earnings_signal.providers.local import LocalCSVMarketDataProvider
 from earnings_signal.providers.wrds_prices import load_eps_surprises, match_surprise
+from datetime import timedelta
+
 from earnings_signal.validation.call_review import load_call_review
+from earnings_signal.validation.timing import (AVAILABILITY_RULE, DEFAULT_PROCESSING_LATENCY,
+                                               assess_with_evidence, load_timing_evidence)
+from earnings_signal.validation.timing_db import evidence_from_database
 from earnings_signal.validation.returns import (ALL_HORIZONS, HORIZON_DEFINITIONS,
-                                                build_forward_return_labels)
+                                                build_forward_return_labels, label_fieldnames)
 
 
 def _database_url(url: str) -> str:
@@ -84,7 +92,15 @@ def main() -> None:
                         help="optional earnings surprises (ticker,announcement_date,eps_surprise or an I/B/E/S "
                              "export); adds an eps_surprise column used as the 1-day window's control")
     parser.add_argument("--no-call-review", action="store_true",
-                        help="ignore the reviewed call inventory and use stored call dates only")
+                        help="ignore the reviewed call inventory (every call then lacks verified timing)")
+    parser.add_argument("--timing-evidence", type=Path,
+                        help="optional CSV from export_call_timing_evidence.py; overrides evidence read here")
+    parser.add_argument("--processing-latency-hours", type=float,
+                        default=DEFAULT_PROCESSING_LATENCY.total_seconds() / 3600,
+                        help="hours from public availability to a ready signal (default: %(default)s)")
+    parser.add_argument("--allow-unverified-timing", action="store_true",
+                        help="give calls without eligible timing the legacy date-proxy 30/60/90-day windows "
+                             "(labeled legacy_unverified; excluded from strict evaluation)")
     parser.add_argument("--force", action="store_true", help="replace existing output and manifest")
     args = parser.parse_args()
     prices_path = args.prices_csv if args.prices_csv.is_absolute() else ROOT / args.prices_csv
@@ -109,6 +125,7 @@ def main() -> None:
         if args.signal_id:
             query = query.where(Signal.id.in_(args.signal_id))
         records = db.execute(query).all()
+        db_evidence = evidence_from_database(db, sorted({call.id for _, call, _ in records}))
     if args.signal_id:
         found = {signal.id for signal, _, _ in records}
         missing = sorted(set(args.signal_id) - found)
@@ -123,39 +140,34 @@ def main() -> None:
     if args.call_review and not review_path.is_file():
         parser.error(f"call review not found: {review_path}")
     reviewed = load_call_review(review_path) if review_path is not None and review_path.is_file() else {}
+    file_evidence = load_timing_evidence(args.timing_evidence) if args.timing_evidence else {}
+    latency = timedelta(hours=args.processing_latency_hours)
     signal_rows = []
     for signal, call, company in records:
+        evidence = {**db_evidence.get(call.id, {}),
+                    **{k: v for k, v in file_evidence.get(call.id, {}).items() if v}}
         item = {"signal_id": signal.id, "call_id": call.id, "ticker": company.ticker,
-                "call_date": call.call_date}
-        review = reviewed.get(call.id)
-        if review is not None:
-            item["warnings"] = review.warnings
-            if review.usable:
-                item.update(event_at=review.event_at, available_at=review.available_at,
-                            event_time_source=f"call_review:{review.status}")
-            else:
-                item.update(exclude=True, event_time_source=f"call_review:{review.status}")
+                "call_date": call.call_date,
+                "timing": assess_with_evidence(call.id, reviewed.get(call.id), evidence, latency)}
+        if args.allow_unverified_timing and not item["timing"].eligible and item["timing"].status != "excluded":
+            del item["timing"]
         signal_rows.append(item)
-    labels = build_forward_return_labels(signal_rows, prices, args.benchmark_ticker)
+    labels = build_forward_return_labels(signal_rows, prices, args.benchmark_ticker,
+                                         allow_unverified_timing=args.allow_unverified_timing)
     surprises = load_eps_surprises(args.eps_surprise_csv) if args.eps_surprise_csv else None
     if surprises is not None:
         for row in labels:
-            row["eps_surprise"] = match_surprise(surprises, row["ticker"],
-                                                 datetime.fromisoformat(row["signal_date"]).date())
+            row["eps_surprise"] = (match_surprise(surprises, row["ticker"],
+                                                  datetime.fromisoformat(row["signal_date"]).date())
+                                   if row.get("signal_date") else None)
             if row["eps_surprise"] is None:
                 row["warnings"].append("eps_surprise_not_found_within_3_days")
-    fieldnames = ["signal_id", "call_id", "ticker", "signal_date", "event_time_source", "event_at",
-                  "available_at", "reaction_window_start", "return_window_start", "benchmark_ticker"]
+    fieldnames = label_fieldnames(bool(args.benchmark_ticker), ["signal_id", "call_id"])
     if surprises is not None:
-        fieldnames.append("eps_surprise")
-    for horizon in ALL_HORIZONS:
-        fieldnames.extend([f"forward_return_{horizon}d", f"return_window_end_{horizon}d"])
-        if args.benchmark_ticker:
-            fieldnames.extend([f"benchmark_return_{horizon}d", f"forward_excess_return_{horizon}d"])
-    fieldnames.append("warnings")
+        fieldnames.insert(fieldnames.index("warnings"), "eps_surprise")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer = csv.DictWriter(stream, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in labels:
             writer.writerow({**row, "warnings": json.dumps(row["warnings"], separators=(",", ":"))})
@@ -170,25 +182,34 @@ def main() -> None:
                 "price_file_sha256": sha256(prices_path.read_bytes()).hexdigest(),
                 "price_source": price_source,
                 "benchmark_ticker": args.benchmark_ticker,
-                "event_anchor": ("verified calls: first close after the replay could be processed "
-                                 "(later of call start + 90 min and feed publication); other calls: first "
-                                 "trading close strictly after the stored call date"),
+                "availability_rule": AVAILABILITY_RULE,
+                "processing_latency_hours": args.processing_latency_hours,
+                "entry_rule": HORIZON_DEFINITIONS["entry_close"],
                 "horizon_definitions": HORIZON_DEFINITIONS,
                 "horizons": list(ALL_HORIZONS),
                 "call_review": ({"path": str(review_path),
                                  "sha256": sha256(review_path.read_bytes()).hexdigest(),
                                  "calls_in_review": len(reviewed)}
                                 if reviewed else None),
-                "event_time_source_counts": {
-                    source: sum(row["event_time_source"] == source for row in labels)
-                    for source in sorted({row["event_time_source"] for row in labels})},
+                "timing_evidence_file": str(args.timing_evidence) if args.timing_evidence else None,
+                "timing_status_counts": {
+                    status: sum(row["timing_status"] == status for row in labels)
+                    for status in sorted({row["timing_status"] for row in labels})},
+                "ineligible_or_excluded": [
+                    {"call_id": row["call_id"], "status": row["timing_status"], "reasons": row["timing_reasons"]}
+                    for row in labels if row["timing_status"] in ("ineligible", "excluded")],
                 "forward_returns_used_only_for_offline_evaluation": True,
                 "missing_window_count_by_horizon": {
                     str(horizon): sum(row.get(f"forward_return_{horizon}d") is None for row in labels)
                     for horizon in ALL_HORIZONS},
-                "limitations": ["daily data cannot resolve intraday event timing",
-                                "the 1-day reaction includes the earnings release and is not tradable by a "
-                                "signal produced after the call",
+                "limitations": ["daily data cannot resolve intraday event timing; closes are taken as 4 p.m. "
+                                "New York time",
+                                "signal availability for historical calls is modeled as public availability plus "
+                                "a fixed processing latency; recorded signal-ready times of backfilled calls "
+                                "reflect when the project ran, not what was possible at the time",
+                                "publisher timestamps are publisher-reported evidence, not proof of first "
+                                "publication",
+                                "announcement_reaction_return predates every signal and is a control only",
                                 "adjusted-close results depend on the supplied vendor's corporate-action revisions",
                                 "labels are outcomes, never live inference features"],
                 "warnings": ([] if price_source["metadata_complete"] else

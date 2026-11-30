@@ -32,15 +32,18 @@ def _number(value):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--returns-csv", type=Path,
-                        help="optional local CSV from build_returns_dataset.py: signal_id and forward_return_<N>d "
-                             "columns for N in 1, 5, 30, 60, 90 (any subset); optional eps_surprise")
+                        help="CSV from build_returns_dataset.py (signal_id) or build_call_returns.py (call_id) with "
+                             "timing_status and forward_return_<N>d columns for N in 1, 5, 30, 60, 90")
     parser.add_argument("--train-fraction", type=float, default=0.7)
     parser.add_argument("--call-review", type=Path,
                         help="reviewed call inventory (default: data/reference/call_metadata_review.csv when present)")
     parser.add_argument("--no-call-review", action="store_true",
                         help="do not exclude calls the review marks as the wrong recording")
     parser.add_argument("--no-controls", action="store_true",
-                        help="skip the earnings-shock control (first-day reaction / eps_surprise)")
+                        help="skip the earnings-shock control (announcement reaction)")
+    parser.add_argument("--allow-unverified-timing", action="store_true",
+                        help="also evaluate rows without an eligible timing assessment (legacy date-proxy "
+                             "windows); reported separately")
     parser.add_argument("--fit-model-horizon", type=int, choices=ALL_HORIZONS,
                         help="after holdout evaluation, fit a future-inference research model on all eligible rows")
     parser.add_argument("--minimum-model-observations", type=int, default=30)
@@ -163,6 +166,7 @@ def main() -> None:
             normalized = []
             rejected_rows = 0
             excluded_by_review = []
+            timing_rejected, unverified_included = [], []
             seen_calls = set()
             for row in rows:
                 signal = signal_by_id.get(row["signal_id"])
@@ -175,6 +179,14 @@ def main() -> None:
                 if review is not None and not review.usable:
                     excluded_by_review.append({"call_id": signal.call_id, "status": review.status})
                     continue
+                timing_status = (row.get("timing_status") or "").strip()
+                if timing_status != "eligible":
+                    if args.allow_unverified_timing and timing_status in ("", "legacy_unverified"):
+                        unverified_included.append(signal.call_id)
+                    else:
+                        timing_rejected.append({"call_id": signal.call_id, "status": timing_status or "missing",
+                                                "reasons": row.get("timing_reasons") or "no timing columns"})
+                        continue
                 call = db.get(EarningsCall, signal.call_id)
                 if call.id in seen_calls:
                     raise ValueError(f"returns CSV contains multiple signal rows for call_id: {call.id}")
@@ -186,9 +198,10 @@ def main() -> None:
                     except (TypeError, ValueError):
                         features[str(name)] = None
                 company = db.get(Company, call.company_id)
+                official_day = (row.get("signal_date") or "").strip()
                 item = {"signal_id": signal.id, "call_id": call.id,
                         "ticker": company.ticker if company else None,
-                        "call_date": call.call_date.date().isoformat(), "features": features,
+                        "call_date": official_day or call.call_date.date().isoformat(), "features": features,
                         "research_score": signal.research_score,
                         "research_score_version": signal.research_score_version,
                         "research_score_config_hash": signal.config_hash,
@@ -198,8 +211,10 @@ def main() -> None:
                     excess_key = f"forward_excess_return_{horizon}d"
                     if excess_key in row:
                         item[excess_key] = _number(row.get(excess_key))
-                if "eps_surprise" in row:
-                    item["eps_surprise"] = _number(row.get("eps_surprise"))
+                for control in ("announcement_reaction_return", "announcement_excess_reaction_return",
+                                "eps_surprise"):
+                    if control in row:
+                        item[control] = _number(row.get(control))
                 if review is not None:
                     item["call_review_status"] = review.status
                 normalized.append(item)
@@ -207,6 +222,8 @@ def main() -> None:
                                                                      use_controls=not args.no_controls)
             report["historical_research"]["rejected_non_asof_or_retrospective_rows"] = rejected_rows
             report["historical_research"]["excluded_by_call_review"] = excluded_by_review
+            report["historical_research"]["excluded_by_timing"] = timing_rejected
+            report["historical_research"]["unverified_timing_rows_included"] = unverified_included
             report["historical_research"]["horizons_in_returns_csv"] = horizons
             report["historical_research"]["eligible_calls_with_features"] = sum(bool(row["features"]) for row in normalized)
             report["historical_research"]["experimental_composite_score"] = (

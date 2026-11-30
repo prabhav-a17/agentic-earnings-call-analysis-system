@@ -11,7 +11,7 @@ from scipy.stats import pearsonr, spearmanr
 
 
 HORIZONS = (30, 60, 90)
-SHORT_HORIZONS = (1, 5)  # 1-day announcement reaction and 5-trading-day drift (see validation.returns)
+SHORT_HORIZONS = (1, 5)  # trading days after the entry close (see validation.returns)
 ALL_HORIZONS = SHORT_HORIZONS + HORIZONS
 # Trading-day windows expressed in calendar days (weekends included) for embargoes and bootstrap blocks.
 _WINDOW_CALENDAR_DAYS = {1: 3, 5: 9}
@@ -30,20 +30,17 @@ def horizons_present(rows: list[dict], prefix: str = "forward_return") -> tuple[
 
 
 def default_controls(rows: list[dict], prefix: str = "forward_return") -> dict[int, str]:
-    """Earnings-shock control per horizon, decided before any results are seen.
+    """Earnings-shock control per horizon, fixed before any results are seen.
 
-    Windows that start after the first post-call close control for that first-day
-    reaction, which already prices the earnings news. The 1-day reaction itself can
-    only be controlled with an outside surprise measure (``eps_surprise``), when the
-    returns file supplies one.
+    Every outcome window starts after the signal exists, so the announcement reaction
+    (last close before the call to the first close after it) is already known at entry
+    and prices the earnings news. Controlling for it asks whether the signal adds
+    anything beyond that news.
     """
-    controls = {}
-    if any(f"{prefix}_1d" in row for row in rows):
-        for horizon in (5,) + HORIZONS:
-            controls[horizon] = f"{prefix}_1d"
-    if any("eps_surprise" in row for row in rows):
-        controls[1] = "eps_surprise"
-    return controls
+    key = "announcement_excess_reaction_return" if prefix == "forward_excess_return" else "announcement_reaction_return"
+    if not any(key in row for row in rows):
+        return {}
+    return {horizon: key for horizon in ALL_HORIZONS}
 
 
 def _varies(values: np.ndarray) -> bool:

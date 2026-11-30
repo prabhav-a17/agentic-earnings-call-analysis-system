@@ -30,28 +30,37 @@ sys.path.insert(0, str(ROOT / "src"))
 from earnings_signal.providers.wrds_prices import convert_wrds_export, load_eps_surprises, write_prices
 from earnings_signal.validation.call_review import load_call_review
 from earnings_signal.validation.returns import ALL_HORIZONS, first_close_after
+from earnings_signal.validation.timing import assess_with_evidence
 
 
 def coverage(review_path: Path, dates_by_ticker: dict, ticker: str = "NVDA") -> dict:
+    """Which reviewed calls have each return window inside the price file.
+
+    Uses the strict availability rule with the review alone; calls that need database
+    evidence (recording durations) show as ineligible until it is supplied.
+    """
     if not review_path.is_file() or ticker not in dates_by_ticker:
         return {}
     dates = sorted(dates_by_ticker[ticker])
-    out = {"calls": 0, "covered_by_horizon": {str(h): 0 for h in ALL_HORIZONS}, "not_covered": []}
+    out = {"calls": 0, "eligible_timing": 0, "covered_by_horizon": {str(h): 0 for h in ALL_HORIZONS},
+           "ineligible_timing": [], "not_covered": []}
     for call in load_call_review(review_path).values():
         if call.ticker != ticker or not call.usable:
             continue
         out["calls"] += 1
-        entry = first_close_after(dates, call.available_at)
-        event_index = first_close_after(dates, call.event_at)
+        timing = assess_with_evidence(call.call_id, call, None)
+        if not timing.eligible:
+            out["ineligible_timing"].append({"call_id": call.call_id, "reasons": timing.reasons})
+            continue
+        out["eligible_timing"] += 1
+        entry = first_close_after(dates, timing.signal_available_at)
         local_day = call.event_at.date()
         missing = []
         for horizon in ALL_HORIZONS:
-            if horizon == 1:
-                ok = 0 < event_index < len(dates)
-            elif horizon == 5:
-                ok = entry + 5 < len(dates)
+            if horizon in (1, 5):
+                ok = entry + horizon < len(dates)
             else:
-                ok = dates[-1] >= local_day + timedelta(days=horizon) and entry < len(dates)
+                ok = entry < len(dates) and dates[-1] >= local_day + timedelta(days=horizon)
             out["covered_by_horizon"][str(horizon)] += ok
             if not ok:
                 missing.append(f"{horizon}d")

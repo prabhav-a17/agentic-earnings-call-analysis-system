@@ -35,20 +35,27 @@ reports which reviewed NVIDIA calls each return window covers.
 
 ```bash
 python scripts/build_call_returns.py --prices-csv data/raw/prices/wrds_adjusted_prices.csv \
-  --source data/raw/prices/market_data_source.json
+  --source data/raw/prices/market_data_source.json \
+  [--timing-evidence data/processed/call_timing_evidence.csv]
 ```
 
-Writes `data/processed/call_returns.csv` and its manifest. Call times come from
-`data/reference/call_metadata_review.csv` (official NVIDIA start times; independently re-checked in
-`call_metadata_second_check.csv`); the wrong recording is excluded.
+Writes `data/processed/call_returns.csv` and its manifest. Official call times come from
+`data/reference/call_metadata_review.csv` (re-checked in `call_metadata_second_check.csv`); the wrong recording
+is excluded. Returns start only after each signal could have existed; see [TIMING_MODEL.md](TIMING_MODEL.md).
+Calls whose availability cannot be established get no returns and a reason.
+
+The timing evidence file comes from the project database (recording durations, import times, signal-ready times):
+
+```bash
+python scripts/export_call_timing_evidence.py   # on the machine with the database
+```
 
 | Window | From | To |
 |---|---|---|
-| 1 day (reaction) | last close at or before the call start | next close |
-| 5 days (drift) | entry close | fifth trading close after it |
-| 30/60/90 days | entry close | first close on or after N calendar days after the call date |
+| 1 / 5 days | entry close | 1st / 5th trading close after it |
+| 30/60/90 days | entry close | first close on or after N calendar days after the official call date |
+| Announcement reaction (control only) | last close at or before the call start | first close after it |
 
-Entry close = first 4 p.m. close after the later of call start + 90 minutes and the replay's feed publication.
 Every window also has SPY's return over the same dates and the excess return.
 
 ## 4. Evaluate (on the machine with the project database)
@@ -57,6 +64,7 @@ Every window also has SPY's return over the same dates and the excess return.
 python scripts/validate_signals.py --returns-csv data/processed/call_returns.csv
 ```
 
-Call IDs are matched to each call's current signal. The evaluator uses whichever windows are present and controls
-windows that start after day one for the day-one reaction (and the 1-day window for `eps_surprise` when supplied).
+Call IDs are matched to each call's current signal. The evaluator uses only rows with `timing_status = eligible`
+(`--allow-unverified-timing` adds legacy rows, reported separately), uses whichever windows are present, and
+controls every window for the announcement reaction.
 `build_returns_dataset.py` remains available when the database is at hand; it applies the same review and windows.
