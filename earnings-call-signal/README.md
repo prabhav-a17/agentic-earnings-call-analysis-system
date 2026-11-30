@@ -81,7 +81,21 @@ The normalized WAV, plots, preview/full Whisper JSON, and timestamp-validation J
 
 `extract_features.py` stores the complete structured local-rule assessments in `data/processed/<call_id>_linguistic_assessments_v1.json`, a text/audio alignment record in `data/processed/<call_id>_text_audio_alignment_v1.json`, and a readable feature summary in `data/outputs/<call_id>_phase4_features_v4.json`. All are local and ignored by Git. On the supplied NVIDIA call it produced 9 linked Q&A assessments, 45 linguistic values, 463 Whisper-segment acoustic measurements, and 32 high-coverage labeled speaker turns with acoustic measurements. The final labeled turn is withheld from aligned acoustic measurement because its matched Whisper timestamp ends beyond the audio duration. Twelve exact text evidence spans were verified; another twelve refer only to the aligned answer-turn time window, not a precise phrase time. The cautious contradiction rule emitted no flags on this call.
 
-The local linguistic agent returns structured JSON with directness, evasiveness, hedging, topic avoidance, a short reasoning summary, exact quote offsets, and confidence fixed at 0.4 to reflect its simple heuristic method. It looks for keyword overlap, hedging and deferral phrases, and whether a numeric question receives a numeric figure. These scores are **exploratory descriptors** and should not be read as a deception or investment judgment. A future LLM adapter must use the same structured schema and pass the exact-quote validator before any evidence is stored.
+The default linguistic agent returns structured assessments from transparent local rules. An optional local Ollama provider can instead use Qwen to assess directness, evasiveness, hedging, topic avoidance, and exact answer evidence. The LLM output is schema-validated, and every evidence quote must be an exact substring of the management answer before it is stored. The model's self-reported confidence is not calibrated. Neither provider assesses deception or investment value. Contradiction detection remains a separate cautious heuristic.
+
+### Optional local Qwen analysis
+
+Install and start [Ollama](https://ollama.com/), and make sure the model is available locally (`ollama pull qwen3.5:9b`). No API key is used. Edit `configs/signal_config.yaml`:
+
+```yaml
+models:
+  linguistic: ollama
+  linguistic_model: qwen3.5:9b
+  ollama_base_url: http://127.0.0.1:11434
+  linguistic_timeout_seconds: 180
+```
+
+Then run the usual local feature command, for example `python scripts/extract_features.py --manifest configs/nvda_local_manifest.json`. Historical transcript imports also use the configured provider through `scripts/import_podscan_transcripts.py`. With the same provider setting, `scripts/calculate_baselines.py --call-id CALL_ID` compares current linguistic features with prior calls assessed by that same method. Re-import and process the historical calls with Qwen first if you want a Qwen-based baseline. The default remains `local_rules` so a fresh checkout works without Ollama. Ollama failures stop the linguistic step visibly; the code does not silently substitute heuristic scores. LLM assessments and feature rows are versioned separately from local-rule runs, which preserves reproducibility. Use the human-readable output to review each assessment before relying on it.
 
 Acoustic features are computed per timed Whisper segment and again for labeled PDF turns that match Whisper words in order with at least 80% coverage. The reported speaker names come from the PDF labels; no voice model has verified speaker identity. Values include duration, words per minute, speaking rate after measured pauses, pause count/length, long pauses (at least 0.5 seconds), RMS and mean-square energy, and exploratory pitch mean/variance/range from sampled voiced windows. Jitter and shimmer are stored as unavailable because reliable voiced-period tracking has not been implemented. A 0.1-second window below 0.015 RMS counts toward a pause; pauses shorter than 0.2 seconds are excluded. The simple pitch method samples at most 20 short frames per turn and must be validated before it contributes to a signal. Synthetic tone features are marked `synthetic_non_speech`; unknown Whisper speakers are marked `speaker_unaligned`; weak or invalid alignments are marked separately.
 
@@ -414,3 +428,54 @@ These workstreams can proceed independently once the team agrees on the annotati
 3. Before changing the signal, write down the target label, grouping/split strategy, exclusions, and metrics. Keep experiments reproducible and report negative results.
 4. Add focused tests alongside new behavior, then run the suite with `python -m pytest -q` before submitting a PR. Existing fixture tests require no API keys; Whisper model weights and provider integrations are optional.
 5. In the PR description, state what changed, commands run, data used, known limitations, and whether the change affects existing stored records. Never claim predictive performance from the current small/retrospective sample.
+# Ticker-in research workflow
+
+The local dashboard now includes `/research`, a ticker-in workflow for discovering
+public podcast feeds, importing recent call audio, checking/transcribing recordings,
+extracting the existing transcript and acoustic features, and leaving reviewable
+artifacts. Start it with `python scripts/run_dashboard.py`, then open
+`http://127.0.0.1:8000/research`. It is intentionally bound to localhost.
+
+Equivalent CLI:
+
+```bash
+python scripts/run_ticker_agent.py NVDA --company-name NVIDIA --max-calls 6
+```
+
+The run manifest records discovery and processing steps under `data/outputs/`.
+Feed discovery is incomplete and may miss calls. Whisper is local and optional;
+`--transcribe-all` requires `data/models/base.pt`. The pipeline preserves source
+provenance and quality warnings. Claims should be treated as verified only when a
+review artifact links them to exact source evidence; a transcript-only quote check
+does not establish that an external business claim is true.
+
+## Exploratory audio-feature / volatility study
+
+The study compares call-level management-turn acoustic features already stored in
+SQLite with changes in realized volatility. It does not fit a predictive model and
+does not generate positive/negative company directions.
+
+First prepare an authorized WRDS daily price export as described in
+[`docs/WRDS_PRICE_EXPORT.md`](docs/WRDS_PRICE_EXPORT.md), then run:
+
+```bash
+python scripts/run_volatility_research.py \\
+  --prices-csv data/raw/prices/wrds_adjusted_prices.csv \\
+  --timing-evidence data/reference/call_timing_evidence.csv \\
+  --ticker NVDA
+```
+
+`--timing-evidence` is optional, but calls requiring end-time/publication evidence
+will remain ineligible without it. Outcome windows start at the first market close
+strictly after the call's verified public availability plus the configured processing
+latency. For each call the script calculates 20-session pre/post standard deviations
+of daily log returns and the same measure on company/benchmark price ratios. It then
+reports descriptive Spearman associations between management acoustic feature means
+and the change in benchmark-residual volatility. Missing prices, ineligible timing,
+and missing features remain explicit. By default, fewer than eight complete calls is
+marked insufficient for an association summary; even larger samples require
+out-of-sample research before any predictive claim.
+
+Outputs are `data/outputs/volatility_research/volatility_research.json` and `.csv`.
+The return/volatility labels are offline outcomes only and must never be passed into
+live call processing or feature extraction.

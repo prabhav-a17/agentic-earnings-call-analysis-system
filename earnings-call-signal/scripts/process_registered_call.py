@@ -17,6 +17,7 @@ os.environ.setdefault("XDG_CACHE_HOME", str(cache_root))
 from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.workflow import process_registered_call
+from earnings_signal.providers.linguistic import get_linguistic_provider
 
 
 def _database_url(url: str) -> str:
@@ -53,6 +54,8 @@ def main() -> None:
         session_factory(engine), args.call_id, ROOT / "data/processed", ROOT / "data/outputs",
         config.audio.target_sample_rate, config.audio.minimum_duration_seconds,
         config.audio.maximum_silence_fraction, checkpoint, diarizer,
+        get_linguistic_provider(config.models.linguistic, config.models.linguistic_model,
+                                config.models.ollama_base_url, config.models.linguistic_timeout_seconds),
     )
     completed = datetime.now(timezone.utc)
     result["run_at"] = completed.isoformat()

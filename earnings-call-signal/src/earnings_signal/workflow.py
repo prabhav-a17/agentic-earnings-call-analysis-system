@@ -13,6 +13,7 @@ from earnings_signal.features.pipeline import (run_audio_only_feature_pipeline,
                                                 run_feature_pipeline,
                                                 run_linguistic_only)
 from earnings_signal.models import AudioFile, DataSource, EarningsCall, Transcript
+from earnings_signal.providers.interfaces import LinguisticProvider
 from earnings_signal.schemas import TranscriptionResult
 from earnings_signal.transcription.adapters import WhisperAdapter
 
@@ -110,7 +111,7 @@ def process_registered_call(
     sessions: sessionmaker, call_id: str, processed_dir: Path, output_dir: Path,
     target_sample_rate: int, minimum_duration_seconds: float,
     maximum_silence_fraction: float, whisper_checkpoint: Path | None = None,
-    diarization_provider=None,
+    diarization_provider=None, linguistic_provider: LinguisticProvider | None = None,
 ) -> dict:
     """Check all registered audio and optionally derive transcript/audio features."""
     Path(processed_dir).mkdir(parents=True, exist_ok=True)
@@ -164,6 +165,7 @@ def process_registered_call(
                 feature_result = run_feature_pipeline(
                     sessions, call_id, audio.id, standard_path, transcription,
                     feature_audio_status, artifact_dir=processed_dir,
+                    linguistic_provider=linguistic_provider,
                 )
                 feature_mode = "transcript_and_audio"
             else:
@@ -177,7 +179,7 @@ def process_registered_call(
                         transcription_segments=len(transcription.segments),
                         features=feature_result, feature_mode=feature_mode)
         elif has_source_transcript:
-            item["features"] = run_linguistic_only(sessions, call_id)
+            item["features"] = run_linguistic_only(sessions, call_id, linguistic_provider)
             item["feature_mode"] = "transcript_only"
         else:
             item["feature_mode"] = "audio_quality_only"

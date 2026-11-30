@@ -46,6 +46,7 @@ def _available_by(source_time: datetime, target_time: datetime | None) -> bool:
 def _feature_value(
     db: Session, call_id: str, speaker_id: str, kind: str, name: str,
     available_by: datetime | None, allow_retrospective_sources: bool = False,
+    linguistic_method: str = "local_rules_v1",
 ) -> tuple[float | None, list[AudioFile], bool]:
     """Aggregate segments within a call before the call enters the history."""
     source = aliased(DataSource)
@@ -59,8 +60,9 @@ def _feature_value(
                      .where(LinguisticFeature.call_id == call_id,
                             TranscriptSegment.speaker_id == speaker_id,
                             LinguisticFeature.name == name,
-                            LinguisticFeature.method == "local_rules_v1",
-                            LinguisticFeature.quality_flag == "heuristic_low_confidence"))
+                            LinguisticFeature.method == linguistic_method,
+                            LinguisticFeature.quality_flag.in_(("heuristic_low_confidence",
+                                                               "llm_evidence_verified"))))
         rows = db.execute(statement).all()
         available_rows = [(value, source_available_at(provider, collected, metrics or {}))
                           for value, provider, collected, metrics in rows]
@@ -124,6 +126,7 @@ def run_baseline_pipeline(
     sessions: sessionmaker[Session], call_id: str, minimum_observations: int,
     max_silence_fraction_delta: float = 0.2,
     allow_retrospective_sources: bool = False,
+    linguistic_method: str = "local_rules_v1",
 ) -> dict:
     """Persist one baseline per management speaker and feature; return z-scores separately."""
     if minimum_observations < 2:
@@ -158,7 +161,9 @@ def run_baseline_pipeline(
             )
             for kind, names in (("linguistic", LINGUISTIC_NAMES), ("acoustic", ACOUSTIC_NAMES)):
                 for name in names:
-                    current, current_audio, _ = _feature_value(db, call_id, speaker.id, kind, name, None)
+                    current, current_audio, _ = _feature_value(
+                        db, call_id, speaker.id, kind, name, None,
+                        linguistic_method=linguistic_method)
                     history = []
                     audio_shift = False
                     retrospective_used = False
@@ -173,7 +178,7 @@ def run_baseline_pipeline(
                             continue
                         value, old_audio, late_source = _feature_value(
                             db, old_call.id, matches[0].id, kind, name, target.call_date,
-                            allow_retrospective_sources)
+                            allow_retrospective_sources, linguistic_method)
                         if value is None:
                             continue
                         if kind == "acoustic" and not _audio_comparable(
@@ -207,6 +212,7 @@ def run_baseline_pipeline(
                         "minimum_observations": minimum_observations,
                         "max_silence_fraction_delta": max_silence_fraction_delta,
                         "allow_retrospective_sources": allow_retrospective_sources,
+                        "linguistic_method": linguistic_method,
                     }
                     revision = sha256(json.dumps(revision_payload, sort_keys=True).encode()).hexdigest()[:16]
                     baseline_id = stable_id("historical_baseline", VERSION, call_id, speaker.id,
@@ -214,7 +220,7 @@ def run_baseline_pipeline(
                     stored = db.get(HistoricalBaseline, baseline_id)
                     # Preserve Phase 5's original ID when its calculation still matches.
                     legacy = db.get(HistoricalBaseline, base_id)
-                    if (legacy is not None and legacy.mean == result.mean and
+                    if (linguistic_method == "local_rules_v1" and legacy is not None and legacy.mean == result.mean and
                             legacy.standard_deviation == result.standard_deviation and
                             legacy.observation_count == result.observation_count and
                             legacy.source_call_ids == result.source_call_ids and
@@ -251,6 +257,7 @@ def run_baseline_pipeline(
         "phase": "historical_baselines", "version": VERSION,
         "call_id": call_id, "ticker": company.ticker,
         "minimum_observations": minimum_observations,
+        "linguistic_method": linguistic_method,
         "status": ("retrospective_unverified" if retrospective_used else
                    "available" if any(item["z_score"] is not None for item in output) else
                    "quality_gated" if quality_gated else "insufficient_history"),

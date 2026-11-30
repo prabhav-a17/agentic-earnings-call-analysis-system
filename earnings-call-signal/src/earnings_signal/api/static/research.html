@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ticker Research Workflow</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1220;--panel:#141d2d;--line:#27354b;--muted:#9aabc1;--text:#eef4fc;--blue:#6cb6ff;--amber:#f2bd62;--green:#79d6ad}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#203754 0,transparent 45%),var(--bg);color:var(--text);font:15px/1.55 system-ui,sans-serif}main{max-width:900px;margin:36px auto;padding:0 22px}.panel{background:linear-gradient(150deg,#172235,#111a29);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:18px}h1{margin:0 0 4px;font-size:24px}h2{font-size:16px;margin:0 0 12px}.muted{color:var(--muted)}label{display:block;color:var(--muted);font-size:13px;margin:12px 0 4px}input{font:inherit;color:var(--text);background:#0b1320;border:1px solid var(--line);border-radius:7px;padding:10px;width:100%}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.check{display:flex;gap:9px;align-items:center;margin-top:13px;color:var(--muted)}.check input{width:auto}button{margin-top:16px;background:#3277bb;border:0;color:white;border-radius:7px;padding:11px 15px;font:inherit;cursor:pointer}.stage{padding:12px;border-left:3px solid var(--blue);background:#101827;border-radius:0 8px 8px 0;margin:9px 0}.warn{color:#f5dbab;border-color:var(--amber)}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd7e6;font-size:12px}a{color:var(--blue)}@media(max-width:650px){.row{grid-template-columns:1fr}}
+</style></head>
+<body><main>
+<section class="panel"><h1>Ticker research workflow</h1><p class="muted">Enter a ticker to discover public call feeds, import recent recordings and transcripts where available, and run local audio, transcript, baseline, and evidence checks. This is a research workflow; it does not produce trading instructions.</p><form id="start">
+<div class="row"><div><label for="ticker">Ticker</label><input id="ticker" name="ticker" required pattern="[A-Za-z0-9.^_-]+" maxlength="10" placeholder="NVDA"></div><div><label for="company">Company name (optional)</label><input id="company" name="company_name" maxlength="255" placeholder="NVIDIA"></div></div>
+<label for="count">Maximum recent calls</label><input id="count" name="max_calls" type="number" min="1" max="20" value="6">
+<label class="check"><input name="transcribe_all" type="checkbox"> Run local Whisper on every downloaded call (requires local model)</label>
+<label class="check"><input name="dry_run" type="checkbox"> Dry run: discover feeds without downloading</label>
+<button>Start research run</button><div id="status" class="muted" aria-live="polite"></div></form></section>
+<section class="panel"><h2>What the workflow does</h2>
+<div class="stage">1. Search and judge public podcast feeds; retain source and download provenance.</div>
+<div class="stage">2. Download recordings, check audio quality, and transcribe locally when Whisper is available.</div>
+<div class="stage">3. Extract timestamped voice and transcript features and compare to available speaker history.</div>
+<div class="stage">4. Create review artifacts with source excerpts, quality flags, and uncertainty. Human review remains required.</div>
+<div class="stage warn">Coverage is incomplete: feeds may omit calls, transcripts, or reliable publication times. A claim is verified only when the report links it to supporting source evidence.</div>
+<p><a href="/">Open call review dashboard</a></p></section>
+<section id="result" class="panel" hidden><h2>Run details</h2><pre id="details"></pre></section></main>
+<script>
+const form=document.querySelector('#start'),status=document.querySelector('#status'),result=document.querySelector('#result'),details=document.querySelector('#details');
+form.onsubmit=async e=>{e.preventDefault();status.textContent='Queueing local research run…';const f=new FormData(form);const body={ticker:f.get('ticker'),company_name:f.get('company_name')||null,max_calls:Number(f.get('max_calls')),transcribe_all:f.has('transcribe_all'),dry_run:f.has('dry_run')};const res=await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await res.json();if(!res.ok){status.textContent=data.detail||'Could not start run';return}status.textContent=`Run ${data.run_id}: ${data.status}`;result.hidden=false;async function poll(){const check=await fetch(data.status_url);const state=await check.json();details.textContent=JSON.stringify(state,null,2);if(state.status==='running'){status.textContent=`Run ${data.run_id}: working…`;setTimeout(poll,2500)}else status.textContent=`Run ${data.run_id}: ${state.status}`}setTimeout(poll,500)};
+</script></body></html>

@@ -18,6 +18,7 @@ from earnings_signal.database import create_db_engine, create_schema, session_fa
 from earnings_signal.features.pipeline import run_linguistic_only
 from earnings_signal.ingestion.transcripts import import_local_transcript
 from earnings_signal.models import Company, EarningsCall
+from earnings_signal.providers.linguistic import get_linguistic_provider
 from earnings_signal.schemas import CallSchema, CompanySchema, FixtureFile
 
 
@@ -28,6 +29,9 @@ def main() -> None:
     args = parser.parse_args()
     catalog = json.loads((ROOT / args.catalog).read_text(encoding="utf-8"))
     config = load_config(ROOT / "configs/signal_config.yaml")
+    linguistic_provider = get_linguistic_provider(
+        config.models.linguistic, config.models.linguistic_model,
+        config.models.ollama_base_url, config.models.linguistic_timeout_seconds)
     url = config.paths.database_url
     if url.startswith("sqlite:///") and not url.startswith("sqlite:////"):
         url = "sqlite:///" + str(ROOT / url.removeprefix("sqlite:///").removeprefix("./"))
@@ -72,7 +76,7 @@ def main() -> None:
             content_hash=digest, collected_at=datetime.now(timezone.utc),
         )
         imported = import_local_transcript(sessions, company_schema, call_schema, source, path)
-        features = run_linguistic_only(sessions, call.id)
+        features = run_linguistic_only(sessions, call.id, linguistic_provider)
         results.append({"call_id": call.id, "status": "imported", "quarter": call.fiscal_quarter,
                         "segments": imported.segment_count,
                         "linked_answers": features["linked_answers"],

@@ -13,7 +13,7 @@ import tempfile
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pypdf import PdfReader
@@ -60,6 +60,14 @@ class ReviewInput(BaseModel):
     reviewer: str = Field(min_length=1, max_length=255)
     decision: str
     notes: str | None = None
+
+
+class TickerResearchRequest(BaseModel):
+    ticker: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9.^_-]+$")
+    company_name: str | None = Field(default=None, max_length=255)
+    max_calls: int = Field(default=6, ge=1, le=20)
+    transcribe_all: bool = False
+    dry_run: bool = False
 
 
 class SpeakerIdentityReviewInput(BaseModel):
@@ -159,6 +167,66 @@ def voice_annotation_page():
 @app.get("/prepare", include_in_schema=False)
 def prepare_annotation_page():
     return FileResponse(ROOT / "src/earnings_signal/api/static/prepare.html")
+
+
+@app.get("/research", include_in_schema=False)
+def research_page():
+    return FileResponse(ROOT / "src/earnings_signal/api/static/research.html")
+
+
+def _run_ticker_research(run_id: str, request: TickerResearchRequest) -> None:
+    import subprocess
+    import sys
+    run_root = ROOT / "data/outputs/ticker_agent_runs"
+    run_root.mkdir(parents=True, exist_ok=True)
+    status_path = run_root / f"{run_id}.json"
+    status_path.write_text(json.dumps({"run_id": run_id, "status": "running",
+                                      "ticker": request.ticker.upper(),
+                                      "started_at": datetime.now(timezone.utc).isoformat()}, indent=2),
+                          encoding="utf-8")
+    command = [sys.executable, "scripts/run_ticker_agent.py", request.ticker.upper(),
+               "--max-calls", str(request.max_calls)]
+    if request.company_name:
+        command.extend(["--company-name", request.company_name])
+    if request.transcribe_all:
+        command.append("--transcribe-all")
+    if request.dry_run:
+        command.append("--dry-run")
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+        payload = {"run_id": run_id, "ticker": request.ticker.upper(),
+                   "status": "completed" if result.returncode == 0 else "failed",
+                   "return_code": result.returncode, "command": command,
+                   "stdout": result.stdout[-12000:], "stderr": result.stderr[-4000:] or None,
+                   "finished_at": datetime.now(timezone.utc).isoformat()}
+    except Exception as exc:
+        payload = {"run_id": run_id, "ticker": request.ticker.upper(), "status": "failed",
+                   "error": f"{type(exc).__name__}: {exc}",
+                   "finished_at": datetime.now(timezone.utc).isoformat()}
+    status_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+@app.post("/api/research")
+def start_ticker_research(request: TickerResearchRequest, background_tasks: BackgroundTasks):
+    run_id = uuid4().hex[:12]
+    run_root = ROOT / "data/outputs/ticker_agent_runs"
+    run_root.mkdir(parents=True, exist_ok=True)
+    (run_root / f"{run_id}.json").write_text(json.dumps({
+        "run_id": run_id, "ticker": request.ticker.upper(), "status": "queued",
+        "queued_at": datetime.now(timezone.utc).isoformat()}, indent=2), encoding="utf-8")
+    background_tasks.add_task(_run_ticker_research, run_id, request)
+    return {"run_id": run_id, "status": "queued", "status_url": f"/api/research/{run_id}"}
+
+
+@app.get("/api/research/{run_id}")
+def ticker_research_status(run_id: str):
+    if not run_id.isalnum() or len(run_id) != 12:
+        raise HTTPException(404, "research run not found")
+    path = ROOT / "data/outputs/ticker_agent_runs" / f"{run_id}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(404, "research run not found") from exc
 
 
 def _annotation_batch(batch_id: str) -> tuple[Path, dict]:

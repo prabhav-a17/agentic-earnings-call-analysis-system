@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from earnings_signal.baselines.pipeline import run_baseline_pipeline
 from earnings_signal.config import load_config
 from earnings_signal.database import create_db_engine, create_schema, session_factory
+from earnings_signal.providers.linguistic import get_linguistic_provider
 
 
 def main() -> None:
@@ -32,6 +33,10 @@ def main() -> None:
         config.baseline.minimum_observations,
         config.baseline.max_silence_fraction_delta,
         allow_retrospective_sources=args.retrospective,
+        linguistic_method=get_linguistic_provider(
+            config.models.linguistic, config.models.linguistic_model,
+            config.models.ollama_base_url, config.models.linguistic_timeout_seconds
+        ).model_version,
     )
     canonical = json.dumps(output, sort_keys=True, separators=(",", ":"))
     digest = sha256(canonical.encode("utf-8")).hexdigest()[:12]

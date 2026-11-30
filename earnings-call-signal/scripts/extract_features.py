@@ -22,6 +22,7 @@ from earnings_signal.features.pipeline import run_feature_pipeline
 from earnings_signal.ingestion.audio import register_local_audio
 from earnings_signal.ingestion.transcripts import import_local_transcript
 from earnings_signal.models import AcousticFeature, LinguisticFeature, Transcript, TranscriptSegment
+from earnings_signal.providers.linguistic import get_linguistic_provider
 from earnings_signal.schemas import FixtureManifest, TranscriptSegmentSchema, TranscriptionResult
 from earnings_signal.transcription.adapters import MockTranscriptAdapter
 
@@ -33,6 +34,9 @@ def main() -> None:
     args = parser.parse_args()
     manifest = FixtureManifest.model_validate_json((ROOT / args.manifest).read_text(encoding="utf-8"))
     config = load_config(ROOT / "configs/signal_config.yaml")
+    linguistic_provider = get_linguistic_provider(
+        config.models.linguistic, config.models.linguistic_model,
+        config.models.ollama_base_url, config.models.linguistic_timeout_seconds)
     url = config.paths.database_url
     if url.startswith("sqlite:///") and not url.startswith("sqlite:////"):
         database_path = ROOT / url.removeprefix("sqlite:///").removeprefix("./")
@@ -72,7 +76,8 @@ def main() -> None:
         raise FileNotFoundError(f"timestamped transcription missing: {transcription_path}; run scripts/run_pipeline.py --whisper first")
     counts = run_feature_pipeline(sessions, manifest.call.id, audio_id, standard_path,
                                   transcription, manifest.audio.quality_status,
-                                  artifact_dir=ROOT / "data/processed")
+                                  artifact_dir=ROOT / "data/processed",
+                                  linguistic_provider=linguistic_provider)
     with sessions() as db:
         linguistic = dict(db.execute(select(LinguisticFeature.name, func.avg(LinguisticFeature.value)).where(
             LinguisticFeature.call_id == manifest.call.id
@@ -102,7 +107,7 @@ def main() -> None:
         **counts, "linguistic_feature_means": linguistic,
         "aligned_acoustic_feature_means": acoustic, "aligned_features_by_speaker": by_speaker,
         "acoustic_quality_flags": flags,
-        "notes": ["Local linguistic rules have low confidence.",
+        "notes": [f"Linguistic method: {linguistic_provider.model_version}; self-reported model confidence is not calibrated.",
                   ("Synthetic tone has no speech; its acoustic values are excluded from reported means."
                    if manifest.audio.quality_status == "synthetic_non_speech" else
                    "Speaker attribution is based on high-coverage PDF/Whisper text alignment, not voice diarization."),

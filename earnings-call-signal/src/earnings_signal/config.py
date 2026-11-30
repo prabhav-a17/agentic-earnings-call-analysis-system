@@ -63,6 +63,9 @@ class ModelSettings(BaseModel):
     transcription: str = "mock"
     diarization: str = "transcript_labels"
     linguistic: str = "local_rules"
+    linguistic_model: str = "qwen3.5:9b"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    linguistic_timeout_seconds: float = Field(default=180.0, gt=0)
     llm: str = "anthropic"
     llm_model: str = "claude-haiku-5-5"
 
