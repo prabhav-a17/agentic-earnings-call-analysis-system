@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from earnings_signal.providers.ollama import DEFAULT_MODEL, OllamaChat, ollama_status  # noqa: E402
+from earnings_signal.providers.ollama import DEFAULT_MODEL, OllamaChat, OllamaError, ollama_pull, ollama_status  # noqa: E402
 from earnings_signal.review.evasiveness import ExchangeScorer  # noqa: E402
 from earnings_signal.review.library import (MARKET_CSV, REVIEW_DIR, ScoredCall, assemble, load_manifest,  # noqa: E402
                                             pair_call, score_paired, write_reports)
@@ -41,12 +41,16 @@ def main() -> int:
     if args.llm == "ollama":
         status = ollama_status(args.model)
         if not status["running"]:
-            print(f"Ollama is not running at {status['host']}. Open the Ollama app (or run `ollama serve`), "
-                  f"or use --llm none for the rules fallback.")
+            print(f"Ollama is not running at {status['host']}. Start it with `ollama serve` in another tab "
+                  f"(leave it open), or use --llm none for the rules fallback.")
             return 2
         if not status["model_available"]:
-            print(f"Model {args.model} is not pulled yet. Run: ollama pull {args.model}")
-            return 2
+            print(f"Downloading {args.model} (one time)...", flush=True)
+            try:
+                ollama_pull(args.model)
+            except OllamaError as error:
+                print(f"Could not download {args.model}: {error}")
+                return 2
         llm = OllamaChat(args.model, think=args.think)
         print(f"Scoring with {llm.model_version} (temperature 0, JSON schema output, thinking "
               f"{'on' if args.think else 'off'}).")

@@ -533,26 +533,39 @@
       el('tr', null, el('td', { text: 'Transcript' }), el('td', { text: (p.transcript_source || 'unknown') + (p.transcript_format ? ' · ' + p.transcript_format : '') })),
       el('tr', null, el('td', { text: 'Generated' }), el('td', { text: p.generated_at + (p.code_commit ? ' · code ' + p.code_commit : '') })))));
     var evalBox = el('div', null, el('p', { class: 'muted', text: 'Loading evaluation…' }));
-    box.appendChild(el('h3', { text: 'Evaluation: do people agree, and does the model agree with them?' }));
+    box.appendChild(el('h3', { text: 'Evaluation: do independent models agree, and does the judge read the answer?' }));
     box.appendChild(evalBox);
     panel.appendChild(box);
     api('/api/review/evaluation').then(function (ev) {
       clear(evalBox);
       if (!ev.available) {
-        evalBox.appendChild(el('p', { class: 'muted', text: 'Not run yet. After the team labels the gold set, run scripts/score_labeling.py.' }));
+        evalBox.appendChild(el('p', { class: 'muted', text: 'Not run yet. Run python scripts/run_evaluation.py (unattended, about an hour).' }));
         return;
       }
-      var h = ev.human || {};
-      var rows = [['Human agreement (Fleiss kappa, ' + (h.raters || []).length + ' raters)', h.fleiss_kappa],
-        ['Items where all raters agree', h.all_agree_share == null ? null : pct(h.all_agree_share)],
-        ['Model vs. majority: accuracy', ev.llm && ev.llm.accuracy != null ? pct(ev.llm.accuracy) : null],
-        ['Model vs. majority: weighted kappa', ev.llm ? ev.llm.weighted_kappa : null],
-        ['Keyword rules vs. majority: accuracy', ev.rules && ev.rules.accuracy != null ? pct(ev.rules.accuracy) : null],
-        ['Keyword rules vs. majority: weighted kappa', ev.rules ? ev.rules.weighted_kappa : null],
-        ['Voice-uncertainty study for comparison (Krippendorff alpha)', ev.voice_baseline_alpha]];
-      evalBox.appendChild(el('table', { class: 'eval' }, el('thead', null, el('tr', null, el('th', { text: 'Measure' }), el('th', { text: 'Value' }))),
-        el('tbody', null, rows.map(function (row) { return el('tr', null, el('td', { text: row[0] }), el('td', { text: row[1] == null ? '–' : String(row[1]) })); }))));
-      if (ev.items_with_majority != null) evalBox.appendChild(el('p', { class: 'legend', text: ev.items_with_majority + ' of ' + ev.items_total + ' gold items had a majority label.' }));
+      function num(x) { return x == null ? '–' : Number(x).toFixed(2); }
+      var a = ev.agreement || {};
+      var loo = (ev.leave_one_out || {})[ev.primary_model];
+      var rules = ev.rules_vs_consensus;
+      var pl = ev.placebo;
+      var st = ev.stability;
+      var q = ev.quote_validity || {};
+      var rows = [
+        ['Judges (open-source, different families)', (ev.judges || []).join(', ')],
+        ['Judges agree: Fleiss kappa over ' + ev.items_all_judges + ' exchanges', num(a.fleiss_kappa)],
+        ['All judges give the same verdict', pct(a.all_agree_share)],
+        [ev.primary_model + ' vs. the other judges where they agree', loo ? pct(loo.accuracy) + ' accuracy · weighted kappa ' + num(loo.weighted_kappa) + ' (' + loo.n + ' items)' : '–'],
+        ['Keyword rules vs. judge consensus', rules ? pct(rules.accuracy) + ' accuracy · weighted kappa ' + num(rules.weighted_kappa) : '–'],
+        ['Placebo: unrelated answers judged Answered', pl ? pct(pl.verdict_shares.answered) + ' (real answers: ' + pct(pl.real_verdict_shares.answered) + ')' : 'not run'],
+        ['Placebo: unrelated answers judged Deflected', pl ? pct(pl.verdict_shares.deflected) + ' (real answers: ' + pct(pl.real_verdict_shares.deflected) + ')' : 'not run'],
+        ['Same verdict when re-judged with sampling', st ? pct(st.same_verdict_share) + ' of ' + st.rescored + ' (' + st.setting + ')' : 'not run'],
+        ['Evidence quotes found word for word', q.quotes_total != null ? q.quotes_verified + ' of ' + q.quotes_total : '–'],
+        ['Earlier voice-uncertainty study, human raters (Krippendorff alpha)', num(ev.voice_baseline_alpha)]];
+      evalBox.appendChild(el('table', { class: 'eval' }, el('thead', null, el('tr', null, el('th', { text: 'Measure' }), el('th', { text: 'Result' }))),
+        el('tbody', null, rows.map(function (row) { return el('tr', null, el('td', { text: row[0] }), el('td', { text: row[1] })); }))));
+      if (ev.caveats && ev.caveats.length) {
+        evalBox.appendChild(el('ul', { class: 'legend' }, ev.caveats.map(function (c) { return el('li', { text: c }); })));
+      }
+      evalBox.appendChild(el('p', { class: 'legend', text: 'Run ' + (ev.generated_at || '') + '. No human labels: model agreement shows the judgment is reproducible, not that it matches an analyst.' }));
     }).catch(function () { clear(evalBox).appendChild(el('p', { class: 'muted', text: 'Evaluation unavailable.' })); });
   }
 

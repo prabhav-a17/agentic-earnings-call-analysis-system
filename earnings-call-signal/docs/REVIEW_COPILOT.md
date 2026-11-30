@@ -23,36 +23,54 @@ python3 -m venv .venv && source .venv/bin/activate     # Python 3.11+
 pip install -e ".[api,test]"
 ```
 
-## Build the library and run the app
+## Run everything (no human steps)
+
+Start the model server in its own Terminal tab and leave it open, then run the whole pipeline:
 
 ```bash
-python scripts/fetch_review_transcripts.py      # 7 NVIDIA FactSet transcripts -> data/raw/transcripts/
-python scripts/build_market_context.py          # optional; needs the local WRDS price export
-python scripts/build_review_library.py          # Qwen3 judges every exchange; resumable
-python scripts/run_review_app.py                # open http://127.0.0.1:8000/review
+ollama serve                      # tab 1, leave running
+python scripts/run_all.py         # tab 2: transcripts -> scoring -> evaluation -> app
 ```
 
-`build_review_library.py` caches every exchange as soon as it is scored, so an interrupted run
-picks up where it stopped. Useful options: `--llm none` (keyword rules only, a few seconds),
-`--only <call_id>` (score one call, reuse cached results for the rest), `--limit 3` (smoke test),
-`--model qwen3:14b` (a larger model if the computer has the memory), `--think` (slower, lets
-Qwen3 reason first).
+`run_all.py` downloads the transcripts, scores every exchange with Qwen3 (downloading the model if
+needed), runs the automated evaluation (about an hour of machine time, unattended), and opens the
+app at http://127.0.0.1:8000/review. Every model call is cached, so stopping and re-running
+resumes where it left off. The steps can also be run one at a time:
 
-## The evaluation
+```bash
+python scripts/fetch_review_transcripts.py      # 7 NVIDIA transcripts -> data/raw/transcripts/
+python scripts/build_market_context.py          # optional; needs the local WRDS price export
+python scripts/build_review_library.py          # Qwen3 judges every exchange; resumable
+python scripts/run_evaluation.py                # automated evaluation; resumable
+python scripts/run_review_app.py                # http://127.0.0.1:8000/review
+```
 
-1. `python scripts/export_labeling_sheet.py` writes `data/outputs/labeling/label_practice.html`
-   (10 items) and `label_gold.html` (60 items). The gold set is drawn evenly from the low, middle
-   and high thirds of the keyword-rules evasion score, with a fixed seed.
-2. Label the practice items together and discuss disagreements. Then each rater labels the gold
-   set alone and clicks **Download my labels**. Put the CSVs (`labels_gold_<name>.csv`) in
-   `data/outputs/labeling/`.
-3. After the library is built: `python scripts/score_labeling.py` (add `--consistency` to
-   re-score the gold exchanges and measure stability). It writes `agreement.json`, which the
-   app shows under **How this works**, and `agreement.md`, a table for the slides.
+Useful options for `build_review_library.py`: `--llm none` (keyword rules only, a few seconds),
+`--only <call_id>`, `--limit 3` (smoke test), `--model qwen3:14b`, `--think` (slower).
 
-Targets fixed before labeling: human Fleiss kappa of 0.6 or more; model accuracy against the
-majority label of 75% or more, with weighted kappa at least the average human's agreement with
-the other raters; the model ahead of the keyword rules. Report the real numbers even if they miss.
+## The evaluation (automated, no human labels)
+
+`run_evaluation.py` measures four things and writes `data/outputs/evaluation/evaluation.json`
+(shown in the app under **How this works**) and `evaluation.md` (a table for slides):
+
+1. **Do independent judges agree?** Qwen3 8B plus two open-source models from other families
+   (Llama 3.1 8B from Meta and Gemma 3 12B from Google) judge every exchange with the same rubric.
+   Fleiss kappa across the three, the share where all agree, and each judge against the other two
+   where they agree. The keyword rules are scored against the judges' consensus as a baseline.
+2. **Placebo test.** Each analyst question is paired with an answer from an unrelated exchange on
+   a different call (preferring unrelated topics; fixed seed). A judge that reads the answer
+   should rarely call these Answered; the result is reported next to the same shares for the real
+   pairs.
+3. **Stability.** Qwen3 re-judges every exchange at temperature 0.7 with a different seed; the
+   share of unchanged verdicts is reported.
+4. **Evidence.** The share of the model's quotes found word for word in the transcript.
+
+Model agreement is not human agreement: it shows the judgment is reproducible across model
+families with the same rubric, not that it matches what an analyst would say. The earlier
+human voice-uncertainty study (Krippendorff alpha 0.21) is shown for context only.
+
+Optional human check: `export_labeling_sheet.py` and `score_labeling.py` still support blind
+human labels if raters are available.
 
 ## How a verdict is made
 
