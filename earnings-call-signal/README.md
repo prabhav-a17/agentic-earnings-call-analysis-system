@@ -305,7 +305,7 @@ python scripts/export_answer_features.py --unit company   # -> data/processed/an
 - Language: `hedges_per_100_words` (fixed list in `features/qa_language.py`), `numeric_questions_unanswered_share` (number-seeking analyst questions whose answer has no number), `question_answer_overlap` (content-word Jaccard).
 - Controls: answer seconds and words, call length, silence fraction, audio warning count, label method.
 
-It also writes every question/answer exchange to `data/processed/answer_features/<call_id>_exchanges.json` and a readable report to `data/outputs/<call_id>_answer_insights.md`, with two rule-based insights and their supporting sentences:
+It also writes every question/answer exchange to `data/processed/answer_features/<call_id>_exchanges_<unit>.json` and a readable report to `data/outputs/<call_id>_answer_insights_<unit>.md`, with two rule-based insights and their supporting sentences:
 - **Topic shift:** the topics the analyst asked about (from a fixed financial topic list, plus the question's key terms), the share of answer words in sentences touching them, the adjacent topics the rest of the answer covers, and on- and off-topic example sentences. The call-level column is `on_topic_share`.
 - **Certainty framing:** each answer sentence is counted as conditional ("may", "if", "subject to", "visibility is limited"), hedged ("I think", "probably"), committed ("we will", "we are confident", "on track"), mixed (conditional and committed) or plain, with the matched phrases and examples. Call-level columns: `conditional_sentence_share`, `hedged_sentence_share`, `committed_sentence_share`.
 

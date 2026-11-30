@@ -1,8 +1,8 @@
 """Export per-call voice and language features of executive Q&A answers to a CSV keyed by call_id.
 
 Also writes, per call, every question/answer exchange with topic-shift and certainty evidence as JSON
-(data/processed/answer_features/<call_id>_exchanges.json) and a readable report
-(data/outputs/<call_id>_answer_insights.md).
+(data/processed/answer_features/<call_id>_exchanges_<unit>.json) and a readable report
+(data/outputs/<call_id>_answer_insights_<unit>.md).
 
 Reads every data/processed/*_qa_labels_v1.json from label_qa_speakers.py. --unit company pools all executive
 answer speech in a call (works when episodes list no participants); --unit executive keeps named executives only.
@@ -54,6 +54,7 @@ def insights_markdown(call_id: str, exchanges: list[dict]) -> str:
 
 
 def export(sessions, processed: Path, pool: bool) -> list[dict]:
+    unit = "company" if pool else "executive"
     rows = []
     for path in sorted(processed.glob("*_qa_labels_v1.json")):
         labels = json.loads(path.read_text(encoding="utf-8"))
@@ -74,9 +75,9 @@ def export(sessions, processed: Path, pool: bool) -> list[dict]:
         exchanges = call_exchanges(labels, pool)
         folder = ROOT / "data/processed/answer_features"
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{labels['call_id']}_exchanges.json").write_text(json.dumps(exchanges, indent=2), encoding="utf-8")
+        (folder / f"{labels['call_id']}_exchanges_{unit}.json").write_text(json.dumps(exchanges, indent=2), encoding="utf-8")
         (ROOT / "data/outputs").mkdir(parents=True, exist_ok=True)
-        (ROOT / "data/outputs" / f"{labels['call_id']}_answer_insights.md").write_text(
+        (ROOT / "data/outputs" / f"{labels['call_id']}_answer_insights_{unit}.md").write_text(
             insights_markdown(labels["call_id"], exchanges), encoding="utf-8")
         print(f"{labels['call_id']}: {len(found)} rows")
         rows.extend(found)
