@@ -1,0 +1,1 @@
+Coordinator only. Extract from the earnings-call-signal project root to install the manifests for merge_voice_annotations.py. Keep the private keys separate from reviewer copies. Speaker labels were aligned from corrected transcripts to timestamped speech; there was no independent voice verification.

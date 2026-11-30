@@ -26,12 +26,14 @@ from starlette.background import BackgroundTask
 from earnings_signal.config import load_config
 from earnings_signal.audio.processing import (extract_clip, inspect_wav, standardize_audio,
                                               waveform_peaks)
+from earnings_signal.api.callroom import build_callroom_report
 from earnings_signal.annotation_bundles import export_offline_bundle
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.ingestion.transcripts import import_local_transcript, parse_transcript
-from earnings_signal.models import (AcousticFeature, AgentRun, AudioFile, AuditLog, Company, DataSource,
-                                    EarningsCall, EvidenceSpan, HumanReview, Signal,
-                                    Speaker, TranscriptSegment, ValidationResult)
+from earnings_signal.models import (AcousticFeature, AgentRun, AnalystQuestion, AudioFile, AuditLog,
+                                    Company, DataSource, EarningsCall, EvidenceSpan, HumanReview,
+                                    ManagementAnswer, Signal, Speaker, Transcript, TranscriptSegment,
+                                    ValidationResult)
 from earnings_signal.models.ids import stable_id
 from earnings_signal.schemas import (CallSchema, CompanySchema, FixtureFile,
                                      TranscriptSegmentSchema)
@@ -175,6 +177,25 @@ def prepare_annotation_page():
 @app.get("/research", include_in_schema=False)
 def research_page():
     return FileResponse(ROOT / "src/earnings_signal/api/static/research.html")
+
+
+@app.get("/callroom", include_in_schema=False)
+def callroom_page():
+    path = ROOT.parent / "callroom_sp500_validation.html"
+    if not path.is_file():
+        raise HTTPException(404, "Callroom page is not present in the project workspace")
+    return FileResponse(path)
+
+
+@app.get("/api/callroom/{call_id}")
+def callroom_call_report(call_id: str):
+    if not call_id or len(call_id) > 100 or not all(char.isalnum() or char in "-_" for char in call_id):
+        raise HTTPException(404, "call report not found")
+    with Sessions() as db:
+        try:
+            return build_callroom_report(db, call_id, ROOT, config.models.linguistic)
+        except LookupError as exc:
+            raise HTTPException(404, "call report not found") from exc
 
 
 def _run_ticker_research(run_id: str, request: TickerResearchRequest) -> None:
@@ -864,15 +885,32 @@ def list_call_speakers(call_id: str):
 
 
 @app.get("/api/calls/{call_id}/segments/{segment_id}/review-audio")
-def get_speaker_review_audio(call_id: str, segment_id: str):
+def get_speaker_review_audio(call_id: str, segment_id: str, feature_window: bool = False):
     with Sessions() as db:
         segment = db.get(TranscriptSegment, segment_id)
         if segment is None or segment.call_id != call_id:
             raise HTTPException(404, "transcript segment not found")
-        if segment.start_time is None or segment.end_time is None or segment.end_time <= segment.start_time:
+        aligned = db.scalars(select(AcousticFeature).where(
+            AcousticFeature.call_id == call_id,
+            AcousticFeature.segment_id == segment_id,
+            AcousticFeature.quality_flag.in_({"text_audio_aligned", "human_alignment_reviewed"}),
+            AcousticFeature.start_time.is_not(None),
+            AcousticFeature.end_time.is_not(None),
+        ).limit(1)).first()
+        start_time = segment.start_time if segment.start_time is not None else (aligned.start_time if aligned else None)
+        end_time = segment.end_time if segment.end_time is not None else (aligned.end_time if aligned else None)
+        if feature_window:
+            if aligned is None:
+                raise HTTPException(422, "No aligned feature window for this answer")
+            start_time, end_time = aligned.start_time, aligned.end_time
+        if start_time is None or end_time is None or end_time <= start_time:
             raise HTTPException(422, "segment has no valid audio timestamps")
         audio_rows = db.scalars(select(AudioFile).where(AudioFile.call_id == call_id)
                                 .order_by(AudioFile.created_at.desc())).all()
+        if feature_window:
+            audio_rows = [row for row in audio_rows if row.id == aligned.audio_file_id]
+        elif aligned is not None:
+            audio_rows.sort(key=lambda row: row.id != aligned.audio_file_id)
         audio_path = next((Path((row.quality_metrics or {}).get("standardized_path", ""))
                            for row in audio_rows
                            if (row.quality_metrics or {}).get("standardized_path") and
@@ -880,8 +918,8 @@ def get_speaker_review_audio(call_id: str, segment_id: str):
         audio_duration = next((row.duration_seconds for row in audio_rows if row.duration_seconds), None)
     if audio_path is None:
         raise HTTPException(404, "standardized local audio is unavailable")
-    start_time = float(segment.start_time)
-    end_time = min(float(segment.end_time), start_time + 180.0)
+    start_time = float(start_time)
+    end_time = min(float(end_time), start_time + 180.0)
     if audio_duration is None or end_time > audio_duration:
         raise HTTPException(422, "segment timestamps exceed the registered audio duration")
     temp_dir = Path(tempfile.mkdtemp(prefix="earnings-speaker-review-"))

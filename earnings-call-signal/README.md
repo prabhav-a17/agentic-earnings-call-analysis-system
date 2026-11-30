@@ -46,6 +46,12 @@ python scripts/validate_signals.py
 python scripts/run_dashboard.py         # open http://127.0.0.1:8000
 ```
 
+### PM Callroom view
+
+Start the same local dashboard and open `http://127.0.0.1:8000/callroom`. The Callroom view enriches the bundled NVIDIA Q3 review with transcript turns and aligned audio features from the local SQLite database. It shows cited management takeaways and inline transcript/audio evidence, SEC-reported financial facts with comparable-period changes, all stored Q&A pairs, and per-answer dropdown comparisons against that named executive's earlier management Q&A turns. Audio answer clips play through the local review endpoint when a standardized recording is available. The page also reports processing coverage, recorded runtime/cost, and workflow gaps; it does not display a composite or buy/sell signal.
+
+Historical voice comparisons match transcript speaker names and include only earlier Q&A answers, not prepared remarks. Voice identity is not independently verified, and a baseline is omitted for a feature if no aligned prior observations exist. Treat these as descriptive comparisons for analyst review, not evidence of uncertainty, deception, or future returns. The SEC facts are the bundled dated snapshot; WRDS prices remain an optional manual CSV import.
+
 `requirements.txt` installs the local package, dashboard, research tools, and tests. Whisper and pyannote remain optional: install with `python -m pip install -e '.[transcription]'` or `python -m pip install -e '.[diarization]'` when those local model adapters are needed. Model weights are separate and are not downloaded by package installation.
 
 `initialize_db.py` upgrades a fresh database through checked-in Alembic migrations. For an older unversioned database, make a backup first. The script refuses to stamp automatically; `python scripts/initialize_db.py --stamp-existing` accepts only exact known column layouts: the checked-in initial schema (then upgrades it to head) or the current schema. This adoption check does not compare every database constraint or column type, so preserve the backup and inspect the schema before using it. New schema changes should be added as Alembic revisions and applied with `python scripts/initialize_db.py`.
