@@ -9,26 +9,32 @@ import re
 
 from earnings_signal.features.qa_language import STOPWORDS
 
+GENERIC = set("""term terms company companies business work order important particularly different continue
+continued continues number numbers today year quarter people part piece pieces area areas level""".split())
+
 TOPICS = {
     "margins": ("margin", "margins", "gross margin", "profitability", "cost", "costs", "pricing power"),
     "pricing": ("price", "prices", "pricing", "asp", "asps"),
-    "demand": ("demand", "orders", "backlog", "bookings", "pipeline", "visibility"),
+    "demand": ("demand", "orders", "backlog", "bookings", "pipeline", "visibility", "slowdown", "slow down",
+               "digestion", "pause", "spending"),
     "supply": ("supply", "capacity", "wafer", "wafers", "constraint", "constraints", "constrained", "lead times",
                "packaging", "foundry", "inventory"),
     "guidance": ("guidance", "outlook", "forecast", "next quarter", "next year", "fiscal year", "calendar"),
     "growth": ("growth", "grow", "growing", "revenue", "revenues", "sales"),
     "china_export": ("china", "chinese", "export", "exports", "export controls", "tariff", "tariffs", "license",
-                     "licenses", "geopolitical"),
+                     "licenses", "geopolitical", "bis", "government", "policy", "policies", "regulation", "regulations"),
     "customers": ("customer", "customers", "hyperscaler", "hyperscalers", "cloud", "clouds", "neo clouds",
                   "enterprise", "sovereign"),
     "competition": ("competition", "competitor", "competitors", "competitive", "share", "custom silicon", "asic",
                     "asics"),
     "capital_return": ("buyback", "buybacks", "repurchase", "dividend", "dividends", "capital return", "cash flow",
                        "balance sheet"),
+    "financing": ("financing", "finance", "vendor financing", "backstop", "backstops", "guarantee", "guarantees",
+                  "credit", "debt", "equity", "lease", "leases", "funding", "funds"),
     "investment": ("capex", "capital expenditure", "investment", "investments", "invest", "investing",
                    "acquisition", "acquisitions"),
     "leadership": ("ceo", "succession", "leadership", "management team", "board", "search", "candidates",
-                   "employees", "people"),
+                   "employees", "talent", "retention"),
     "products": ("product", "products", "platform", "roadmap", "launch", "chip", "chips", "gpu", "gpus", "system",
                  "systems", "software"),
 }
@@ -45,6 +51,10 @@ COMMITTED = ("we will", "we'll", "we are going to", "we're going to", "we are co
 CATEGORIES = {"conditional": CONDITIONAL, "hedged": HEDGED, "committed": COMMITTED}
 _PATTERNS = {name: re.compile(r"\b(" + "|".join(re.escape(p) for p in sorted(phrases, key=len, reverse=True))
                               + r")\b") for name, phrases in CATEGORIES.items()}
+_FIGURES_OF_SPEECH = re.compile(
+    r"\bif (you|we) (recall|remember|look|think about|go back|will)\b|\bif i (may|could|can|go back|back)\b|"
+    r"\bas you (probably|may|might) (know|be aware|are aware|recall|remember|have seen|have heard)\b|"
+    r"\byou (may|might) (recall|remember|know|have seen|have heard)\b|\bif you will\b")
 _SENTENCE = re.compile(r"(?<=[.?!])\s+")
 _WORD = re.compile(r"[a-z][a-z'-]+")
 EXAMPLES = 3
@@ -68,7 +78,8 @@ def topics_in(text: str) -> set[str]:
 
 
 def key_terms(text: str) -> set[str]:
-    return {stem(word) for word in _WORD.findall(text.lower()) if word not in STOPWORDS and len(word) > 3}
+    return {stem(word) for word in _WORD.findall(text.lower())
+            if word not in STOPWORDS and word not in GENERIC and len(word) > 3}
 
 
 def topic_shift(question: str, answer: str) -> dict | None:
@@ -94,7 +105,7 @@ def certainty_statements(text: str) -> dict:
     counts, examples = Counter(), {name: [] for name in CATEGORIES}
     parts = sentences(text)
     for sentence in parts:
-        lowered = sentence.lower()
+        lowered = _FIGURES_OF_SPEECH.sub(" ", sentence.lower())
         found = {name: sorted(set(pattern.findall(lowered))) for name, pattern in _PATTERNS.items()}
         found = {name: phrases for name, phrases in found.items() if phrases}
         if "conditional" in found and "committed" in found:

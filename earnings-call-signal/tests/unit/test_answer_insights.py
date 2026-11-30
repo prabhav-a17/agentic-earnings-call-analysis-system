@@ -51,3 +51,18 @@ def test_call_level_shares_and_exchanges_from_labels():
 def test_sentence_split_drops_fragments():
     assert sentences("Yes. We will deliver it. Ok") == ["We will deliver it."]
     assert topics_in("Export controls in China") == {"china_export"}
+
+
+def test_filler_words_do_not_count_as_on_topic_and_financing_is_a_topic():
+    result = topic_shift("What are your terms on vendor financing for neo clouds?",
+                         "In terms of our employees, they are committed. Our guarantees start when they are ready.")
+    assert "financing" in result["asked_topics"]
+    assert result["off_topic_examples"] == ["In terms of our employees, they are committed."]
+    assert topics_in("Is there a slowdown coming under the new BIS rules?") == {"demand", "china_export"}
+
+
+def test_figures_of_speech_are_not_uncertainty():
+    result = certainty_statements("If you recall, that was our bottom last year. As you probably are aware, AI is "
+                                  "useful. So if I go back to the commitments, they are firm. Demand may slow if rates rise.")
+    assert result["counts"]["conditional"] == 1 and result["counts"]["hedged"] == 0
+    assert result["examples"]["conditional"][0]["sentence"].startswith("Demand may slow")
