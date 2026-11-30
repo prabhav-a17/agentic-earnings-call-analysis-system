@@ -2,10 +2,13 @@
 
 from collections import defaultdict
 
+from earnings_signal.features.answer_insights import exchange_insights, insight_features
 from earnings_signal.features.answer_voice import VOICE_FEATURES, interval_voice, word_count
 from earnings_signal.features.qa_language import LANGUAGE_FEATURES, answer_language
 
-FEATURES = VOICE_FEATURES + LANGUAGE_FEATURES
+INSIGHT_FEATURES = ("on_topic_share", "conditional_sentence_share", "hedged_sentence_share",
+                    "committed_sentence_share")
+FEATURES = VOICE_FEATURES + LANGUAGE_FEATURES + INSIGHT_FEATURES
 EXCLUDED_SPEAKERS = {"unidentified_executive", None, ""}
 POOL = "all_executives"
 
@@ -49,7 +52,20 @@ def call_features(labels: dict, audio_path: str, call_date: str, controls: dict 
     for speaker, data in sorted(by_speaker.items()):
         voice = interval_voice(audio_path, data["intervals"])
         language = answer_language(data["pairs"])
+        insights = insight_features([exchange_insights(question, answer) for question, answer in data["pairs"]])
         rows.append({"call_id": labels["call_id"], "ticker": labels.get("ticker"), "call_date": call_date,
-                     "executive": speaker, "intervals": len(data["intervals"]), **voice, **language,
+                     "executive": speaker, "intervals": len(data["intervals"]), **voice, **language, **insights,
                      **(controls or {})})
     return rows
+
+
+def call_exchanges(labels: dict, pool: bool = False) -> list[dict]:
+    """Each analyst question with each executive's answer, topic-shift and certainty evidence attached."""
+    output = []
+    for turn in answer_turns(labels, pool):
+        for speaker, intervals in turn["answers"].items():
+            answer = " ".join(row["text"] for row in intervals)
+            output.append({"turn": turn["turn"], "executive": speaker,
+                           "start_time": intervals[0]["start_time"], "end_time": intervals[-1]["end_time"],
+                           **exchange_insights(turn["question"], answer)})
+    return output

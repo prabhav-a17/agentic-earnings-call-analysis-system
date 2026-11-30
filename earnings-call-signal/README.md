@@ -305,7 +305,13 @@ python scripts/export_answer_features.py --unit company   # -> data/processed/an
 - Language: `hedges_per_100_words` (fixed list in `features/qa_language.py`), `numeric_questions_unanswered_share` (number-seeking analyst questions whose answer has no number), `question_answer_overlap` (content-word Jaccard).
 - Controls: answer seconds and words, call length, silence fraction, audio warning count, label method.
 
-Limitations: Castify feeds list participants for only the newest 1-2 episodes per company, so older calls cannot be attributed to named executives from text; `--unit company` therefore mixes whoever answered. In rules-only mode analyst questions are often missed on calls without participant lists, which leaves the question-based language features sparse. The pitch tracker is a coarse autocorrelation estimate (20 frames per second of audio) and pitch values are approximate. The CSV joins to the volatility study by `call_id`; that study currently reads acoustic features for transcript-aligned management turns from SQLite.
+It also writes every question/answer exchange to `data/processed/answer_features/<call_id>_exchanges.json` and a readable report to `data/outputs/<call_id>_answer_insights.md`, with two rule-based insights and their supporting sentences:
+- **Topic shift:** the topics the analyst asked about (from a fixed financial topic list, plus the question's key terms), the share of answer words in sentences touching them, the adjacent topics the rest of the answer covers, and on- and off-topic example sentences. The call-level column is `on_topic_share`.
+- **Certainty framing:** each answer sentence is counted as conditional ("may", "if", "subject to", "visibility is limited"), hedged ("I think", "probably"), committed ("we will", "we are confident", "on track"), mixed (conditional and committed) or plain, with the matched phrases and examples. Call-level columns: `conditional_sentence_share`, `hedged_sentence_share`, `committed_sentence_share`.
+
+These describe wording only; they are not a deception or evasion score.
+
+Limitations: Castify feeds list participants for only the newest 1-2 episodes per company, so older calls cannot be attributed to named executives from text; `--unit company` therefore mixes whoever answered. In rules-only mode analyst questions are often missed on calls without participant lists, which leaves the question-based language features sparse; when the rules label the start of an answer as analyst speech, that text ends up in the question. The pitch tracker is a coarse autocorrelation estimate (20 frames per second of audio) and pitch values are approximate. The CSV joins to the volatility study by `call_id`; that study currently reads acoustic features for transcript-aligned management turns from SQLite.
 
 ## Architecture and project layout
 
