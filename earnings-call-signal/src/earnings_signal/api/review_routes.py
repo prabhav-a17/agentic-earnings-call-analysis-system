@@ -21,6 +21,7 @@ from earnings_signal.review.schema import CallReview
 
 
 STATIC = Path(__file__).resolve().parent / "static"
+APP_DIR = STATIC / "app"
 UPLOAD_DIR = ROOT / "data/processed/review_uploads"
 EVALUATION_JSON = ROOT / "data/outputs/evaluation/evaluation.json"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -60,11 +61,10 @@ def review_status(model: str = DEFAULT_MODEL):
 
 @router.get("/api/review/calls")
 def list_calls():
+    # Rebuilt from the saved reports on every request (a handful of small files), so the list
+    # always carries current verdict counts even if index.json predates them.
     folder = _review_dir()
-    index_path = folder / "index.json"
-    if not index_path.exists():
-        return write_index(folder) if folder.exists() else {"calls": []}
-    return json.loads(index_path.read_text(encoding="utf-8"))
+    return write_index(folder) if folder.exists() else {"calls": []}
 
 
 @router.get("/api/review/calls/{call_id}")
@@ -168,10 +168,28 @@ def job_status(job_id: str):
     return job
 
 
+@router.get("/app", include_in_schema=False)
+@router.get("/app/{path:path}", include_in_schema=False)
+def spa(path: str = ""):
+    """The React front end (built by `npm run build` in frontend/). Unknown paths fall back to
+    index.html so client-side routes like /app/calls/<id> load directly."""
+    index = APP_DIR / "index.html"
+    if not index.exists():
+        raise HTTPException(404, "The new front end isn't built. Run `npm install && npm run build` in frontend/, "
+                                 "or use the classic view at /review.")
+    root = APP_DIR.resolve()
+    target = (APP_DIR / path).resolve()
+    if path and target.is_file() and root in target.parents:
+        return FileResponse(target)
+    if path.startswith("assets/"):
+        raise HTTPException(404, "not found")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
 def mount_root_redirect(app) -> None:
     @app.get("/", include_in_schema=False)
     def root():
-        return RedirectResponse("/review")
+        return RedirectResponse("/app/" if (APP_DIR / "index.html").exists() else "/review")
 
 
 def validate_report(payload: dict) -> CallReview:

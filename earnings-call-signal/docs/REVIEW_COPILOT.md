@@ -48,6 +48,25 @@ python scripts/run_review_app.py                # http://127.0.0.1:8000/review
 Useful options for `build_review_library.py`: `--llm none` (keyword rules only, a few seconds),
 `--only <call_id>`, `--limit 3` (smoke test), `--model qwen3:14b`, `--think` (slower).
 
+## The web app
+
+`python scripts/run_review_app.py` serves the app at **http://127.0.0.1:8000/app**: a React front
+end (Vite, Tailwind CSS, Motion, TanStack Query) with the library, each call's review and the
+Scorecard. The built files are committed under `src/earnings_signal/api/static/app/`, so running
+it needs only Python. The original single-file view is still at `/review`.
+
+To change the front end (needs Node 20+):
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://127.0.0.1:5173/app/ with live reload; API calls go to :8000
+npm run build      # rewrites src/earnings_signal/api/static/app/; commit the result
+```
+
+Motion uses only `transform` and `opacity`, and honours the operating system's reduce-motion
+setting (scroll-linked effects off, numbers shown at their final value).
+
 ## The evaluation (automated, no human labels)
 
 `run_evaluation.py` measures four things and writes `data/outputs/evaluation/evaluation.json`
