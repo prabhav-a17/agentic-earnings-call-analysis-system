@@ -11,7 +11,36 @@ from scipy.stats import pearsonr, spearmanr
 
 
 HORIZONS = (30, 60, 90)
+SHORT_HORIZONS = (1, 5)  # trading days after the entry close (see validation.returns)
+ALL_HORIZONS = SHORT_HORIZONS + HORIZONS
+# Trading-day windows expressed in calendar days (weekends included) for embargoes and bootstrap blocks.
+_WINDOW_CALENDAR_DAYS = {1: 3, 5: 9}
 PODCAST_PROVIDERS = {"podscan_rss_castify_media", "itunes_search_public_rss"}
+
+
+def window_calendar_days(horizon: int) -> int:
+    """Calendar-day length of a return window, used for embargoes and bootstrap blocks."""
+    return _WINDOW_CALENDAR_DAYS.get(horizon, horizon)
+
+
+def horizons_present(rows: list[dict], prefix: str = "forward_return") -> tuple[int, ...]:
+    """Horizons with an outcome column in the data; the 30/60/90 defaults otherwise."""
+    found = tuple(h for h in ALL_HORIZONS if any(f"{prefix}_{h}d" in row for row in rows))
+    return found or HORIZONS
+
+
+def default_controls(rows: list[dict], prefix: str = "forward_return") -> dict[int, str]:
+    """Earnings-shock control per horizon, fixed before any results are seen.
+
+    Every outcome window starts after the signal exists, so the announcement reaction
+    (last close before the call to the first close after it) is already known at entry
+    and prices the earnings news. Controlling for it asks whether the signal adds
+    anything beyond that news.
+    """
+    key = "announcement_excess_reaction_return" if prefix == "forward_excess_return" else "announcement_reaction_return"
+    if not any(key in row for row in rows):
+        return {}
+    return {horizon: key for horizon in ALL_HORIZONS}
 
 
 def _varies(values: np.ndarray) -> bool:
@@ -215,7 +244,7 @@ def evaluate_horizon(rows: list[dict], horizon: int, train_fraction: float = 0.7
             continue
         if np.isfinite(score) and np.isfinite(forward_return):
             eligible.append({**row, "composite_score": score, key: forward_return})
-    train, test = chronological_split(eligible, train_fraction, embargo_days=horizon)
+    train, test = chronological_split(eligible, train_fraction, embargo_days=window_calendar_days(horizon))
     scores = np.asarray([float(row["composite_score"]) for row in test], dtype=float)
     returns = np.asarray([float(row[key]) for row in test], dtype=float)
     result = {"horizon_days": horizon, "sample_size": len(eligible),
@@ -242,7 +271,7 @@ def evaluate_horizon(rows: list[dict], horizon: int, train_fraction: float = 0.7
     result["spearman_correlation"] = float(sr.statistic)
     result["spearman_p_value"] = None
     correlation_bootstrap = _moving_block_bootstrap_correlations(
-        scores, returns, [row["call_date"] for row in test], horizon)
+        scores, returns, [row["call_date"] for row in test], window_calendar_days(horizon))
     result["confidence_interval_95"] = correlation_bootstrap["pearson_ci"]
     result["confidence_interval_block_event_dates"] = correlation_bootstrap["block_length"]
     result["pearson_p_value"] = correlation_bootstrap["pearson_p"]
@@ -286,7 +315,7 @@ def evaluate_horizon(rows: list[dict], horizon: int, train_fraction: float = 0.7
 def evaluate_dataset(rows: list[dict], train_fraction: float = 0.7) -> dict:
     """Return a versioned report for 30/60/90-day forward return columns."""
     ordered = sorted(rows, key=lambda row: row["call_date"])
-    horizons = [evaluate_horizon(ordered, h, train_fraction) for h in HORIZONS]
+    horizons = [evaluate_horizon(ordered, h, train_fraction) for h in horizons_present(ordered)]
     _attach_fdr_q_values(horizons, "pearson_p_value", "pearson_fdr_q_value")
     _attach_fdr_q_values(horizons, "spearman_p_value", "spearman_fdr_q_value")
     return {"method": "chronological_holdout_v5_event_date_block_bootstrap_fdr", "train_fraction": train_fraction,
@@ -307,7 +336,8 @@ def evaluate_experimental_composite_scores(rows: list[dict], train_fraction: flo
             {**row, "composite_score": row.get("research_score")})
     evaluations = {}
     for (version, config_hash), version_rows in sorted(grouped.items()):
-        horizons = [evaluate_horizon(version_rows, horizon, train_fraction) for horizon in HORIZONS]
+        horizons = [evaluate_horizon(version_rows, horizon, train_fraction)
+                    for horizon in horizons_present(version_rows)]
         evaluation_key = version if config_hash == "unknown" else f"{version}@{config_hash[:12]}"
         weight_counts: dict[str, int] = {}
         for row in version_rows:
@@ -340,7 +370,8 @@ def evaluate_experimental_composite_scores(rows: list[dict], train_fraction: flo
 
 def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float = 0.7,
                            ridge_alpha: float = 1.0, neutral_band: float = 0.0,
-                           outcome_prefix: str = "forward_return") -> dict:
+                           outcome_prefix: str = "forward_return",
+                           control_key: str | None = None) -> dict:
     """Fit a small ridge model on past feature/return rows and score a later holdout.
 
     Imputation, centering, and scaling are learned on training rows only. The
@@ -351,6 +382,7 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
         raise ValueError("ridge_alpha must be positive and neutral_band nonnegative")
     target = f"{outcome_prefix}_{horizon}d"
     eligible = []
+    missing_control = 0
     for row in rows:
         try:
             value = float(row[target])
@@ -358,9 +390,17 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
             continue
         if not np.isfinite(value):
             continue
+        if control_key is not None:
+            try:
+                control_value = float(row[control_key])
+            except (KeyError, TypeError, ValueError):
+                control_value = np.nan
+            if not np.isfinite(control_value):
+                missing_control += 1
+                continue
         eligible.append({**row, target: value, "features": row.get("features") or {}})
-    missing_outcome_observations = len(rows) - len(eligible)
-    train, test = chronological_split(eligible, train_fraction, embargo_days=horizon)
+    missing_outcome_observations = len(rows) - len(eligible) - missing_control
+    train, test = chronological_split(eligible, train_fraction, embargo_days=window_calendar_days(horizon))
     result = {"horizon_days": horizon, "sample_size": len(eligible),
               "missing_outcome_observations": missing_outcome_observations,
               "train_size_after_embargo": len(train), "out_of_sample_size": len(test),
@@ -379,6 +419,9 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
               "direction_accuracy": None,
               "majority_class_accuracy": None, "missing_feature_values": {},
               "rows_with_missing_features": {"train": 0, "out_of_sample": 0},
+              "control": control_key, "missing_control_observations": missing_control,
+              "control_only_mae": None, "mae_improvement_vs_control": None,
+              "mae_improvement_vs_control_95_ci": None,
               "limitations": []}
     if len(train) < 5 or len(test) < 3:
         result["limitations"].append("need at least 5 training and 3 out-of-sample rows after horizon embargo")
@@ -422,6 +465,13 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
     train_missing_rows = int(np.sum(np.any(train_missing_mask, axis=1)))
     test_missing_rows = int(np.sum(np.any(test_missing_mask, axis=1)))
 
+    if control_key is not None:
+        # The control is known at the entry close, so it is a legitimate input; it is
+        # added to every model and also fitted alone as the comparison baseline.
+        control_name = f"__control__:{control_key}"
+        names = names + [control_name]
+        train_x = np.column_stack([train_x, [float(row[control_key]) for row in train]])
+        test_x = np.column_stack([test_x, [float(row[control_key]) for row in test]])
     center = train_x.mean(axis=0)
     scale = train_x.std(axis=0)
     scale[scale == 0] = 1.0
@@ -434,6 +484,19 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
     gram = train_x.T @ train_x + ridge_alpha * np.eye(train_x.shape[1])
     coefficients = np.linalg.solve(gram, train_x.T @ (train_y - y_center))
     predictions = y_center + test_x @ coefficients
+    if control_key is not None:
+        control_train, control_test = train_x[:, -1:], test_x[:, -1:]
+        control_coefficient = np.linalg.solve(control_train.T @ control_train + ridge_alpha * np.eye(1),
+                                              control_train.T @ (train_y - y_center))
+        control_predictions = y_center + control_test @ control_coefficient
+        control_mae = float(np.mean(np.abs(test_y - control_predictions)))
+        model_mae_value = float(np.mean(np.abs(test_y - predictions)))
+        result["control_only_mae"] = control_mae
+        result["mae_improvement_vs_control"] = ((control_mae - model_mae_value) / control_mae
+                                                if control_mae else None)
+        paired_vs_control = np.abs(test_y - control_predictions) - np.abs(test_y - predictions)
+        result["mae_improvement_vs_control_95_ci"], _ = _moving_block_bootstrap_interval(
+            paired_vs_control, [row["call_date"] for row in test], window_calendar_days(horizon))
     mean_predictions = np.full(len(test), y_center, dtype=float)
     model_mae = float(np.mean(np.abs(test_y - predictions)))
     mean_mae = float(np.mean(np.abs(test_y - mean_predictions)))
@@ -452,7 +515,7 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
         result["spearman_correlation"] = float(spearman.statistic)
         result["spearman_p_value"] = None
         correlation_bootstrap = _moving_block_bootstrap_correlations(
-            predictions, test_y, [row["call_date"] for row in test], horizon)
+            predictions, test_y, [row["call_date"] for row in test], window_calendar_days(horizon))
         result["pearson_p_value"] = correlation_bootstrap["pearson_p"]
         result["spearman_p_value"] = correlation_bootstrap["spearman_p"]
         result["pearson_confidence_interval_95"] = correlation_bootstrap["pearson_ci"]
@@ -464,7 +527,7 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
     paired_improvement = np.abs(test_y - mean_predictions) - np.abs(test_y - predictions)
     (result["mae_improvement_95_ci"], result["mae_improvement_ci_block_event_dates"]) = (
         _moving_block_bootstrap_interval(paired_improvement,
-                                         [row["call_date"] for row in test], horizon)
+                                         [row["call_date"] for row in test], window_calendar_days(horizon))
     )
     if result["mae_improvement_95_ci"] is None:
         result["limitations"].append("block-bootstrap MAE interval unavailable with fewer than 3 event dates")
@@ -485,8 +548,15 @@ def evaluate_feature_model(rows: list[dict], horizon: int, train_fraction: float
 
 
 def evaluate_feature_dataset(rows: list[dict], train_fraction: float = 0.7,
-                             ridge_alpha: float = 1.0, neutral_band: float = 0.0) -> dict:
-    """Evaluate feature families for raw returns and optional benchmark excess returns."""
+                             ridge_alpha: float = 1.0, neutral_band: float = 0.0,
+                             use_controls: bool = True) -> dict:
+    """Evaluate feature families for raw returns and optional benchmark excess returns.
+
+    Horizons follow the outcome columns present (1/5/30/60/90). With ``use_controls``
+    each window after the first post-call close also controls for the first-day
+    reaction, and ``mae_improvement_vs_control`` answers whether the features add
+    anything beyond the earnings news the market priced on day one.
+    """
     linguistic_names = {"linguistic_evasiveness", "hedging", "unanswered_questions",
                         "contradiction", "directness", "topic_avoidance"}
     acoustic_names = {name for row in rows for name in (row.get("features") or {})
@@ -495,26 +565,31 @@ def evaluate_feature_dataset(rows: list[dict], train_fraction: float = 0.7,
     groups = {"linguistic_only": linguistic_names, "acoustic_only": acoustic_names,
               "combined": None}
     outcomes = {"raw_return": "forward_return"}
-    if any(f"forward_excess_return_{horizon}d" in row for row in rows for horizon in HORIZONS):
+    if any(f"forward_excess_return_{horizon}d" in row for row in rows for horizon in ALL_HORIZONS):
         outcomes["benchmark_excess_return"] = "forward_excess_return"
     output = {}
+    controls_used = {}
     for outcome, prefix in outcomes.items():
         family_reports = {}
+        controls = default_controls(rows, prefix) if use_controls else {}
+        controls_used[outcome] = {str(h): key for h, key in controls.items()}
         for group, names in groups.items():
             selected = rows
             if names is not None:
                 selected = [{**row, "features": {name: value for name, value in (row.get("features") or {}).items()
                                                    if name in names}} for row in rows]
             family_reports[group] = [evaluate_feature_model(
-                selected, horizon, train_fraction, ridge_alpha, neutral_band, prefix)
-                for horizon in HORIZONS]
+                selected, horizon, train_fraction, ridge_alpha, neutral_band, prefix,
+                control_key=controls.get(horizon))
+                for horizon in horizons_present(rows, prefix)]
         all_horizons = [item for reports in family_reports.values() for item in reports]
         _attach_fdr_q_values(all_horizons, "pearson_p_value", "pearson_fdr_q_value")
         _attach_fdr_q_values(all_horizons, "spearman_p_value", "spearman_fdr_q_value")
         output[outcome] = family_reports
-    return {"method": "chronological_ridge_with_horizon_embargo_v5_block_bootstrap_fdr",
+    return {"method": "chronological_ridge_with_horizon_embargo_v6_earnings_shock_control",
             "split_unit": "unique_call_date",
             "train_fraction": train_fraction, "observation_count": len(rows),
+            "controls": controls_used,
             "outcomes": output, "future_returns_used_only_for_offline_evaluation": True}
 
 

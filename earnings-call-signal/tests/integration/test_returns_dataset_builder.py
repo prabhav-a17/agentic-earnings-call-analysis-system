@@ -67,6 +67,7 @@ def test_price_csv_builds_forward_labels_with_provenance(tmp_path, monkeypatch, 
         "--source-url", "https://example.test/prices",
         "--licensing-notes", "Internal test data permitted for research",
         "--source-collected-at", "2025-01-05T12:00:00-05:00",
+        "--allow-unverified-timing",
     ])
     builder.main()
     capsys.readouterr()

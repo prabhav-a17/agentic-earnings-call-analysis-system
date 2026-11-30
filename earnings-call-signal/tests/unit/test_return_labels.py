@@ -23,7 +23,7 @@ def test_labels_begin_after_call_date_and_include_benchmark_excess():
         "SPY": [(date(2025, 1, 6), 50.0), (date(2025, 2, 3), 52.0),
                 (date(2025, 3, 5), 55.0)],
     }
-    row = build_forward_return_labels(signals, prices, "SPY")[0]
+    row = build_forward_return_labels(signals, prices, "SPY", allow_unverified_timing=True)[0]
     assert row["forward_return_30d"] == pytest.approx(0.1)
     assert row["forward_excess_return_30d"] == pytest.approx(0.06)
     assert row["return_window_start"] == "2025-01-06"
@@ -34,7 +34,7 @@ def test_missing_price_windows_are_explicit_and_not_filled():
     signals = [{"signal_id": "sig-2", "call_id": "call-2", "ticker": "ABC",
                 "call_date": "2025-01-03"}]
     prices = {"ABC": [(date(2025, 1, 6), 100.0)], "SPY": [(date(2025, 1, 6), 50.0)]}
-    row = build_forward_return_labels(signals, prices, "SPY")[0]
+    row = build_forward_return_labels(signals, prices, "SPY", allow_unverified_timing=True)[0]
     assert row["forward_return_30d"] is None
     assert row["forward_excess_return_30d"] is None
     assert "insufficient_forward_price_history:30d" in row["warnings"]
