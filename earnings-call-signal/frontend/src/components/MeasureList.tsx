@@ -73,20 +73,47 @@ export function RangeBar({ c }: { c: Comparison }) {
   );
 }
 
-function Row({ c, rank, note, fromModel, subject }: { c: Comparison; rank: number; note: string; fromModel: boolean; subject: string }) {
+function Line({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-x-3 sm:grid-cols-[118px_1fr]">
+      <dt className="text-[12px] font-semibold uppercase tracking-[0.04em] text-ink-3 sm:pt-[3px]">{label}</dt>
+      <dd className="text-[14px] leading-[1.5] text-ink">{children}</dd>
+    </div>
+  );
+}
+
+function Row({
+  c,
+  rank,
+  note,
+  fromModel,
+  subject,
+  who,
+  perCall,
+}: {
+  c: Comparison;
+  rank: number;
+  note: string;
+  fromModel: boolean;
+  subject: string;
+  who: string;
+  perCall: boolean;
+}) {
   const chip = FLAG_CHIP[c.flag];
+  const source = c.group === "voice" ? "measured from the call audio" : "counted in the transcript";
+  const basis = perCall || c.metric === "deflection_rate" ? `${c.calls_prior} earlier ${c.calls_prior === 1 ? "call" : "calls"}` : `${c.n_prior} earlier answers on ${c.calls_prior} ${c.calls_prior === 1 ? "call" : "calls"}`;
   return (
     <motion.li
       layout="position"
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, ease: easeOut }}
-      className="grid grid-cols-[26px_1fr] gap-3 border-t border-hairline/60 py-3.5 first:border-t-0"
+      className="grid grid-cols-[26px_1fr] gap-3 border-t border-hairline/60 py-4 first:border-t-0"
     >
       <span className="pt-0.5 text-[13px] font-semibold tabular-nums text-ink-3">{rank}</span>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <p className="flex flex-wrap items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]" title={`${c.help}. Source: ${c.origin}.`}>
+          <p className="flex flex-wrap items-center gap-2 text-[16px] font-semibold tracking-[-0.01em]">
             {c.name}
             <GroupTag c={c} />
           </p>
@@ -99,23 +126,31 @@ function Row({ c, rank, note, fromModel, subject }: { c: Comparison; rank: numbe
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.25 }}
-            className="mt-1 text-[15px] leading-[1.45] text-ink"
+            className="mt-1 text-[15px] font-medium leading-[1.45] text-ink"
           >
             {note}
             {fromModel && <span className="ml-1.5 align-middle text-[10px] font-semibold uppercase tracking-[0.05em] text-gold-dark">Llama</span>}
           </motion.p>
         </AnimatePresence>
         <RangeBar c={c} />
-        <p className="mt-1 text-[12px] text-ink-3">
-          {subject} {c.value_text} {"·"} usual {c.usual_text}
-          {c.metric === "deflection_rate"
-            ? c.calls_prior
-              ? ` · from ${c.calls_prior} earlier calls`
-              : ""
-            : c.n_prior
-              ? ` · from ${c.n_prior} earlier answers on ${c.calls_prior} ${c.calls_prior === 1 ? "call" : "calls"}`
-              : ""}
-        </p>
+        <dl className="mt-3 grid gap-1.5">
+          <Line label="What we measured">
+            {c.measured} ({source}). {subject}: <span className="font-semibold">{c.value_text}</span>.
+          </Line>
+          <Line label="Compared with">
+            {c.usual == null ? (
+              `${who}'s earlier answers, but there are none on record yet.`
+            ) : (
+              <>
+                {who}'s own normal, from {basis}: on average <span className="font-semibold">{c.usual_text}</span>
+                {c.low_text !== "–" && c.high_text !== "–" ? `, usually between ${c.low_text} and ${c.high_text}` : ""}.
+              </>
+            )}
+          </Line>
+          <Line label="What it means">
+            <span className={c.flag === "unusual" || c.flag === "notable" ? "font-semibold text-navy" : "text-ink-2"}>{c.meaning}</span>
+          </Line>
+        </dl>
       </div>
     </motion.li>
   );
@@ -133,6 +168,8 @@ export default function MeasureList({
   initial = 3,
   title,
   subject = "This answer",
+  who,
+  perCall = false,
 }: {
   ticker: string;
   callId: string;
@@ -141,6 +178,8 @@ export default function MeasureList({
   initial?: number;
   title: string;
   subject?: string;
+  who: string;
+  perCall?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, { once: true, margin: "200px" });
@@ -157,10 +196,16 @@ export default function MeasureList({
           {notes.isFetching ? "Llama is writing the notes…" : fromModel ? `Notes by ${notes.data?.model ?? "Llama"}, run locally` : "Plain notes"}
         </span>
       </div>
+      <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-2">
+        <span>How to read the bar:</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-5 rounded-full bg-hairline" />{who}'s normal range</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-0.5 rounded-full bg-navy/50" />their average</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-full bg-navy" />{subject.toLowerCase()}</span>
+      </p>
       <ol className="mt-1">
         {shown.map((c, i) => {
           const note = notes.data?.notes[c.metric] ?? c.note;
-          return <Row key={c.metric} c={c} rank={i + 1} note={note} fromModel={fromModel && note !== c.note} subject={subject} />;
+          return <Row key={c.metric} c={c} rank={i + 1} note={note} fromModel={fromModel && note !== c.note} subject={subject} who={who} perCall={perCall} />;
         })}
       </ol>
       {measures.length > initial && (

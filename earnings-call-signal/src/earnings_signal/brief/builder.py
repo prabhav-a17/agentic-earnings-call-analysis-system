@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import mean
 
 from earnings_signal.brief import snapshot as snap
-from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display
+from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display, meaning
 from earnings_signal.brief.measures import (History, answer_text, compare, rank, real_voice, sample_voice,
                                             sample_words, template_note, word_values)
 from earnings_signal.brief.sample import sample_review
@@ -194,6 +194,8 @@ def _executive_cards(review: dict, answers: list[dict], histories: dict) -> list
             if c["usual"] is not None and c["value"] != c["usual"]:
                 c["direction"] = "up" if c["value"] > c["usual"] else "down"
                 c["word"] = DEFLECTION.up if c["value"] > c["usual"] else DEFLECTION.down
+            c.update({"measured": DEFLECTION.help, "meaning": meaning(DEFLECTION.id, c["flag"], c["direction"]),
+                      "low_text": "–", "high_text": "–", "headline": True})
             c["note"], c["note_source"] = template_note(c), "template"
             comparisons = rank(comparisons + [c])
         role = roles.get(speaker) or {}

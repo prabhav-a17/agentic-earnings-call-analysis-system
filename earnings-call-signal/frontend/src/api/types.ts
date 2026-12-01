@@ -209,6 +209,10 @@ export interface Comparison {
   origin: string;
   source: "real" | "sample";
   headline?: boolean;
+  measured: string;
+  meaning: string;
+  low_text: string;
+  high_text: string;
   value: number;
   usual: number | null;
   low: number | null;

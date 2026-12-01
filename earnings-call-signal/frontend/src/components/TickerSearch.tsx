@@ -23,7 +23,6 @@ export default function TickerSearch({ autoFocus = false, showSuggestions = true
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const { data: hits = [], isFetching } = useCompanies(deferred);
-  const { data: suggested = [] } = useCompanies("");
 
   const q = query.trim().toUpperCase();
   const tickerish = /^[A-Z][A-Z.]{0,9}$/.test(q);
@@ -114,15 +113,8 @@ export default function TickerSearch({ autoFocus = false, showSuggestions = true
                     <span className="block truncate text-[16px] font-semibold text-ink">
                       {option.custom ? option.name : `${option.ticker} · ${option.name}`}
                     </span>
-                    <span className="block truncate text-[13px] text-ink-2">
-                      {option.analyzed ? `${option.calls} ${option.calls === 1 ? "call" : "calls"} analyzed` : option.custom ? "Not in the S&P 500 list: sample page" : option.sector ?? "S&P 500"}
-                    </span>
+                    <span className="block truncate text-[13px] text-ink-2">{option.custom ? "Open this ticker" : option.sector ?? "S&P 500"}</span>
                   </span>
-                  {option.analyzed ? (
-                    <span className="shrink-0 rounded-full bg-answered-tint px-2 py-0.5 text-[11px] font-semibold text-answered">Live data</span>
-                  ) : (
-                    <span className="shrink-0 rounded-full border border-dashed border-ink-3/60 px-2 py-0.5 text-[11px] font-semibold text-ink-3">Sample</span>
-                  )}
                 </li>
               ))
             )}
@@ -133,20 +125,8 @@ export default function TickerSearch({ autoFocus = false, showSuggestions = true
       {showSuggestions && (
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[14px]">
           <span className="text-ink-2">Try:</span>
-          {suggested
-            .filter((c) => c.analyzed)
-            .slice(0, 3)
-            .map((c) => (
-              <button
-                key={c.ticker}
-                onClick={() => go(c.ticker)}
-                className="rounded-full bg-surface px-3 py-1 font-semibold text-ink ring-1 ring-hairline/70 transition-colors hover:bg-fill"
-              >
-                {c.ticker} <span className="font-normal text-answered">{"·"} live demo</span>
-              </button>
-            ))}
-          {["AAPL", "MSFT", "JPM"].map((t) => (
-            <button key={t} onClick={() => go(t)} className="rounded-full bg-surface px-3 py-1 font-semibold text-ink-2 ring-1 ring-hairline/70 transition-colors hover:bg-fill">
+          {["NVDA", "AAPL", "MSFT", "JPM"].map((t) => (
+            <button key={t} onClick={() => go(t)} className="rounded-full bg-surface px-3 py-1 font-semibold text-ink ring-1 ring-hairline/70 transition-colors hover:bg-fill">
               {t}
             </button>
           ))}

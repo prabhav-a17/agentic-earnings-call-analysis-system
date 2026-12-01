@@ -16,7 +16,7 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from earnings_signal.agents.linguistic import NUMBER
-from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, VOICE, WORDS, Measure, display
+from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, VOICE, WORDS, Measure, display, meaning
 from earnings_signal.features import answer_insights, qa_language
 from earnings_signal.review.deviation import _FORWARD_RE, _HEDGE_RE
 
@@ -159,8 +159,11 @@ def compare(measure: Measure, value: float | None, history: History | None, sour
     low = high = None
     if usual is not None and sd is not None:
         spread = max(sd, measure.floor)
-        low, high = usual - spread, usual + spread
+        low, high = max(usual - spread, 0.0), usual + spread  # every measure is zero or more
+    direction = None if usual is None or value == usual else ("up" if value > usual else "down")
     return {
+        "measured": measure.help, "meaning": meaning(measure.id, flag, direction),
+        "low_text": display(measure, low), "high_text": display(measure, high),
         "metric": measure.id, "name": measure.name, "group": measure.group, "help": measure.help,
         "origin": measure.origin, "source": source, "headline": measure.headline,
         "value": value, "usual": usual, "low": low, "high": high,

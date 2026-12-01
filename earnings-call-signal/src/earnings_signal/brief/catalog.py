@@ -117,3 +117,68 @@ def _display(measure: Measure, value: float | None) -> str:
     if kind == "one":
         return f"{value:.1f} {measure.unit}".strip()
     return f"{value:.0f} {measure.unit}".strip()
+
+
+# What a change usually suggests, in plain words: (higher than usual, lower than usual).
+# Worded as possibilities, never as conclusions about feelings or honesty.
+MEANING = {
+    "speaking_rate": ("They talked faster than normal, which can mean they were rushing through this topic.",
+                      "They talked slower than normal, which can mean they were choosing their words carefully."),
+    "words_per_minute": ("They got more words out per minute than normal, a quicker overall delivery.",
+                         "They got fewer words out per minute than normal, a slower, more halting delivery."),
+    "pause_rate": ("They stopped to pause more often than normal, which can signal careful or hesitant wording.",
+                   "They paused less often than normal, a smoother, more rehearsed-sounding delivery."),
+    "pause_count": ("More pauses than normal, partly because longer answers leave more room for them.",
+                    "Fewer pauses than normal, partly because shorter answers leave less room for them."),
+    "long_pause_count": ("More long silences than normal, which can signal hesitation. Check the answer length too.",
+                         "Fewer long silences than normal."),
+    "average_pause_duration": ("Each pause lasted longer than normal, which can mean more thinking before speaking.",
+                               "Their pauses were shorter than normal, a more fluent delivery."),
+    "pitch_mean": ("Their voice sat higher than normal. Pitch often rises with emphasis or tension.",
+                   "Their voice sat lower than normal, often a calmer delivery."),
+    "pitch_range": ("Their pitch swung more than normal, a more animated or emphatic delivery.",
+                    "Their pitch moved less than normal, a flatter, more monotone delivery."),
+    "pitch_variance": ("Their pitch moved around more than normal, a more animated delivery.",
+                       "Their pitch was steadier than normal, a flatter delivery."),
+    "pitch_variability_st": ("Their pitch moved around more than normal, a more animated delivery.",
+                             "Their pitch was steadier than normal, a flatter delivery."),
+    "rms_energy": ("They spoke louder than normal. Recording volume can also cause this.",
+                   "They spoke more quietly than normal. Recording volume can also cause this."),
+    "vocal_energy": ("Their voice carried more power than normal. Recording volume can also cause this.",
+                     "Their voice carried less power than normal. Recording volume can also cause this."),
+    "energy_variability_db": ("Their loudness rose and fell more than normal, a more emphatic delivery.",
+                              "Their loudness was steadier than normal, a more even delivery."),
+    "segment_duration": ("This answer took longer to say than their normal answer.",
+                         "This answer was quicker than their normal answer."),
+    "answer_words": ("They said much more than usual. That can mean a thorough answer, or talking around the question.",
+                     "They kept it shorter than usual."),
+    "hedges_per_100": ("They used more hedging words than usual, so they committed less to specifics.",
+                       "They used fewer hedging words than usual, so the wording was more direct."),
+    "numbers_per_100": ("They gave more concrete figures than usual.",
+                        "They gave fewer concrete figures than usual, so the answer was less specific."),
+    "forward_per_100": ("They talked about the future more than usual.",
+                        "They talked about the future less than usual."),
+    "on_topic_share": ("They stayed closer to what was asked than usual.",
+                       "They drifted away from the question more than usual."),
+    "question_overlap": ("They reused more of the analyst's own words, a sign they answered the question directly.",
+                         "They reused fewer of the analyst's words, which can mean they answered a different question."),
+    "committed_share": ("They made more firm commitments (“we will”) than usual.",
+                        "They made fewer firm commitments (“we will”) than usual."),
+    "conditional_share": ("They added more “if” and “may” caveats than usual.",
+                          "They added fewer caveats than usual."),
+    "hedged_share": ("More of their statements were softened (“I think”, “probably”) than usual.",
+                     "Fewer of their statements were softened than usual, so they sounded more decisive."),
+    "deflection_rate": ("They dodged a bigger share of questions than they normally do.",
+                        "They dodged fewer questions than they normally do."),
+}
+TYPICAL_MEANING = "This is within their normal range, so there's nothing to read into here."
+TOO_NEW_MEANING = "There aren't enough earlier answers yet to know what's normal for them."
+
+
+def meaning(measure_id: str, flag: str, direction: str | None) -> str:
+    if flag == "too_new":
+        return TOO_NEW_MEANING
+    if flag == "typical" or direction is None:
+        return TYPICAL_MEANING
+    up, down = MEANING.get(measure_id, ("Higher than usual.", "Lower than usual."))
+    return up if direction == "up" else down

@@ -292,7 +292,7 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
           sample={top?.source === "sample"}
           figure={top ? top.value_text : null}
           title={top ? topNote ?? top.name : "Nothing stood out"}
-          detail={top ? `${top.name} on question #${top.order}, ${top.speaker}. Usually ${top.usual_text}.` : "Every answer stayed within the executive's usual range."}
+          detail={top ? `${top.meaning} ${top.name} on question #${top.order} (${top.speaker}); their usual is ${top.usual_text}.` : "Every answer stayed within the executive's usual range."}
           action={top ? "Open that answer" : undefined}
           onAction={() => top && onJump(top.exchange_id)}
         />
@@ -398,6 +398,12 @@ function StartCard({ brief, x, rank, onJump }: { brief: Brief; x: BriefExchange;
           {lead.source === "sample" && <span className="ml-1.5 align-middle"><SampleChip /></span>}
         </p>
       )}
+      {lead && (
+        <p className="mt-2 text-[13px] leading-[1.45] text-ink-2">
+          <span className="font-semibold text-ink">What it means: </span>
+          {lead.meaning}
+        </p>
+      )}
       <div className="mt-auto flex flex-wrap items-center gap-3 pt-5">
         <button onClick={() => onJump(x.exchange_id)} className="rounded-full bg-navy px-4 py-2 text-[14px] font-semibold text-white hover:bg-navy-2">
           Read the answer
@@ -483,6 +489,7 @@ function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null
                           scope={`answer:${x.exchange_id}`}
                           measures={x.measures}
                           title={`How this answer compared with ${x.speaker}'s usual`}
+                          who={x.speaker}
                         />
                       </>
                     }
@@ -537,6 +544,7 @@ function People({ brief }: { brief: Brief }) {
                     measures={card.measures}
                     title="This call vs their earlier calls"
                     subject="This call"
+                    who={card.name}
                   />
                 </div>
               </motion.article>
