@@ -245,7 +245,7 @@ def write_reports(reports: dict[str, CallReview], out_dir: Path = REVIEW_DIR, su
 
 def write_index(out_dir: Path = REVIEW_DIR) -> dict:
     entries = []
-    for folder, origin in ((out_dir, "library"), (out_dir / "uploads", "upload")):
+    for folder, origin in ((out_dir, "library"), (out_dir / "uploads", "upload"), (out_dir / "sourced", "sourced")):
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.json")):

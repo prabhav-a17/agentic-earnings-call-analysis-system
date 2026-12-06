@@ -112,7 +112,7 @@ export default function Shell() {
       <footer className="mx-auto max-w-[1080px] px-6 pb-12 pt-20">
         <div className="border-t border-hairline/70 pt-5 text-[12px] leading-relaxed text-ink-3">
           Not investment advice. Q&A verdicts come from a local open-source model and the short notes from Llama 3.1, both run on this computer;
-          they can be wrong. Every quote is checked word for word against the transcript, and sample data is always labeled. MGT 8803, AI for
+          they can be wrong. Every quote is checked word for word against the transcript, and nothing on the page is simulated. MGT 8803, AI for
           Finance, Georgia Tech.
         </div>
       </footer>

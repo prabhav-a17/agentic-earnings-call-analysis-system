@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import type { Brief, BriefStatus, CallIndexEntry, CallReview, CompanyHit, Evaluation, Job, NotesReply, Status } from "./types";
+import type { AnalysisJob, Brief, BriefStatus, CallIndexEntry, CallReview, CompanyHit, Evaluation, Job, NotesReply, PendingBrief, Status } from "./types";
 
 /** Distinguishes "the local server isn't running" from an error the server reported. */
 export class ApiError extends Error {
@@ -128,7 +128,7 @@ export function useBrief(ticker: string | undefined, callId: string | null) {
   return useQuery({
     queryKey: ["brief", ticker, callId],
     queryFn: ({ signal }) =>
-      getJson<Brief>(`/api/brief/${encodeURIComponent(ticker ?? "")}${callId ? `?call_id=${encodeURIComponent(callId)}` : ""}`, signal),
+      getJson<Brief | PendingBrief>(`/api/brief/${encodeURIComponent(ticker ?? "")}${callId ? `?call_id=${encodeURIComponent(callId)}` : ""}`, signal),
     enabled: Boolean(ticker),
     retry,
     staleTime: 60_000,
@@ -168,5 +168,33 @@ export function useBriefStatus() {
     queryFn: ({ signal }) => getJson<BriefStatus>("/api/brief/status", signal),
     refetchInterval: 20_000,
     retry: 0,
+  });
+}
+
+/* ---------- Analyze any company (sourcing agent -> Whisper -> labeling agent -> Qwen) ---------- */
+
+export function useAnalysis(ticker: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["analysis", ticker],
+    queryFn: ({ signal }) => getJson<AnalysisJob>(`/api/brief/${encodeURIComponent(ticker)}/analyze`, signal),
+    enabled,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? 2500 : false),
+    retry: 1,
+  });
+}
+
+export function useStartAnalysis(ticker: string) {
+  return useMutation({
+    mutationFn: async (maxCalls: number) => {
+      let response: Response;
+      try {
+        response = await fetch(`/api/brief/${encodeURIComponent(ticker)}/analyze?max_calls=${maxCalls}`, { method: "POST" });
+      } catch {
+        throw new ApiError("Can't reach the local server at 127.0.0.1:8000.", null, true);
+      }
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new ApiError(body?.detail || `The server answered ${response.status}.`, response.status, false);
+      return body as AnalysisJob;
+    },
   });
 }

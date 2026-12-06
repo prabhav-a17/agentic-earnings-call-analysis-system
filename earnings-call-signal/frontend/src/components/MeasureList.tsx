@@ -18,24 +18,12 @@ const DOT: Record<MeasureFlag, string> = {
   too_new: "bg-hairline",
 };
 
-export function SampleChip({ label = "Sample" }: { label?: string }) {
-  return (
-    <span
-      title="Placeholder value until the real data is loaded"
-      className="inline-flex items-center rounded-full border border-dashed border-ink-3/60 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.04em] text-ink-3"
-    >
-      {label}
-    </span>
-  );
-}
-
 function GroupTag({ c }: { c: Comparison }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <span className={`rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.04em] ${c.group === "voice" ? "bg-[#eef3f9] text-navy" : "bg-fill text-ink-2"}`}>
         {c.group === "voice" ? "Voice" : "Words"}
       </span>
-      {c.source === "sample" && <SampleChip />}
     </span>
   );
 }

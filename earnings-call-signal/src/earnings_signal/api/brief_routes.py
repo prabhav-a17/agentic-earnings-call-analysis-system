@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
+from earnings_signal.brief import jobs
 from earnings_signal.brief.measures import real_voice
 
 from earnings_signal.brief.builder import TICKER, build_brief, search
@@ -26,7 +27,22 @@ def companies(q: str = "", limit: int = 12):
 
 @router.get("/api/brief/status")
 def status():
-    return {"notes_model": NOTE_MODEL, "ollama": ollama_status(NOTE_MODEL)}
+    return {"notes_model": NOTE_MODEL, "ollama": ollama_status(NOTE_MODEL), "analyze": jobs.requirements()}
+
+
+@router.post("/api/brief/{ticker}/analyze")
+def analyze(ticker: str, max_calls: int = jobs.DEFAULT_CALLS):
+    """Start finding, transcribing and judging this company's recent earnings calls."""
+    if not TICKER.match(ticker or ""):
+        raise HTTPException(404, "unknown ticker")
+    return jobs.start(ticker, max_calls)
+
+
+@router.get("/api/brief/{ticker}/analyze")
+def analyze_status(ticker: str):
+    if not TICKER.match(ticker or ""):
+        raise HTTPException(404, "unknown ticker")
+    return jobs.status(ticker)
 
 
 def _brief(ticker: str, call_id: str | None) -> dict:

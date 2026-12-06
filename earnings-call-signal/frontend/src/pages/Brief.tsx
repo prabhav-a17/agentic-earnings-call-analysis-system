@@ -1,16 +1,18 @@
-import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from "motion/react";
+import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, useBrief, useBriefStatus, useNotes } from "../api/client";
-import type { Brief, BriefExchange, DataKind, FinancialRow, Verdict } from "../api/types";
+import type { Brief, BriefExchange, DataKind, Verdict } from "../api/types";
 import { QuestionDots, scrollToId, TopicBars, VerdictLegend } from "../components/Charts";
 import ExchangeCard from "../components/ExchangeCard";
 import LocalNav from "../components/LocalNav";
-import MeasureList, { SampleChip } from "../components/MeasureList";
+import MeasureList from "../components/MeasureList";
+import Financials from "../components/Financials";
+import PendingBrief from "./BriefPending";
 import TickerSearch from "../components/TickerSearch";
 import TrustGrid from "../components/TrustGrid";
 import { Button, PillLink, Skeleton, StateCard, VerdictChip } from "../components/primitives";
-import { dateLabel, modelLabel, money, pct, periodLabel, plural, quarterLabel, shorten, VERDICT_LABEL, VERDICT_MEANING } from "../format";
+import { dateLabel, modelLabel, pct, periodLabel, plural, quarterLabel, shorten, VERDICT_LABEL, VERDICT_MEANING } from "../format";
 import {
   guidanceFigure,
   guidanceTitle,
@@ -42,14 +44,12 @@ function Section({
   eyebrow,
   title,
   intro,
-  sample,
   children,
 }: {
   id: string;
   eyebrow: string;
   title: string;
   intro?: ReactNode;
-  sample?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -57,7 +57,6 @@ function Section({
       <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-80px" }}>
         <motion.p variants={reveal} className="text-eyebrow flex items-center gap-2">
           {eyebrow}
-          {sample && <SampleChip label="Sample data" />}
         </motion.p>
         <motion.h2 variants={reveal} id={`${id}-title`} className="text-display mt-2 max-w-[24ch] text-balance">
           {title}
@@ -78,25 +77,6 @@ function Card({ children, className = "" }: { children: ReactNode; className?: s
 }
 
 /* ---------- 1. Summary ---------- */
-
-function SampleBanner({ brief }: { brief: Brief }) {
-  return (
-    <div className="border-b border-hairline/60 bg-gold-tint/60">
-      <div className="mx-auto flex max-w-[1080px] flex-wrap items-center justify-between gap-3 px-6 py-3 text-[14px]">
-        <p className="text-ink">
-          <span className="font-semibold">Sample data.</span> {brief.company.name} hasn't been analyzed yet, so the call, answers and measures below are
-          placeholders that show what this page will look like.{brief.financials.available ? " The SEC figures are real." : ""}
-        </p>
-        <Link
-          to={`/analyze?ticker=${encodeURIComponent(brief.ticker)}&company=${encodeURIComponent(brief.company.name)}`}
-          className="shrink-0 font-semibold text-gold-dark hover:underline"
-        >
-          Analyze a real {brief.ticker} call {"›"}
-        </Link>
-      </div>
-    </div>
-  );
-}
 
 function CallPicker({ brief, onCall }: { brief: Brief; onCall: (id: string) => void }) {
   const label = (c: Brief["calls"][number]) => `${quarterLabel(c.fiscal_quarter)} call${c.call_date ? ` · ${dateLabel(c.call_date)}` : ""}`;
@@ -156,7 +136,7 @@ function Hero({ brief, onCall }: { brief: Brief; onCall: (id: string) => void })
           {brief.call.period_label && (
             <motion.p variants={reveal} className="mt-3 text-[14px] text-ink-3">
               Covers {periodLabel(brief.call.period_label)}
-              {brief.call.origin === "upload" ? " · uploaded transcript" : ""}
+              {brief.call.origin === "upload" ? " · uploaded transcript" : brief.call.origin === "sourced" ? " · podcast replay, transcribed by Whisper" : ""}
             </motion.p>
           )}
         </motion.div>
@@ -170,9 +150,16 @@ function Hero({ brief, onCall }: { brief: Brief; onCall: (id: string) => void })
 
 function Notices({ brief }: { brief: Brief }) {
   const notes = plainWarnings(brief.warnings);
-  if (brief.analyzed && brief.data.voice !== "real")
-    notes.push("Voice measures (pace, pauses, pitch, loudness) are sample values until the call recordings are processed. Everything else on this page is real.");
-  if (brief.scorer.methods.rules_fallback)
+  if (brief.call.origin === "sourced")
+    notes.push(
+      "This call was found as a public podcast replay and transcribed on this computer by Whisper, so quotes use the speech-to-text wording and some names are spelled as heard.",
+    );
+  if (brief.data.voice === "none")
+    notes.push("This call's recording hasn't been measured, so voice measures (pace, pauses, pitch, loudness) aren't shown.");
+  else if (brief.data.voice === "mixed") notes.push("Some answers have no voice measures because their part of the recording couldn't be measured.");
+  if (brief.exchanges.some((x) => x.speaker === "Management"))
+    notes.push("Answers labeled “Management” are ones where we couldn't tell which executive was speaking, so they aren't compared with one person's usual.");
+  if (brief.scorer.methods.rules_fallback && !notes.some((n) => n.includes("keyword rules")))
     notes.push(`${plural(brief.scorer.methods.rules_fallback, "question was", "questions were")} judged by simple keyword rules because the AI model wasn't running.`);
   if (!notes.length) return null;
   return (
@@ -195,7 +182,6 @@ function Notices({ brief }: { brief: Brief }) {
 
 function MatterCard({
   label,
-  sample,
   figure,
   title,
   detail,
@@ -204,7 +190,6 @@ function MatterCard({
   tone = "neutral",
 }: {
   label: string;
-  sample?: boolean;
   figure?: string | null;
   title: string;
   detail: ReactNode;
@@ -218,7 +203,6 @@ function MatterCard({
       <p className="flex items-center gap-2 text-[13px] font-semibold text-ink-2">
         <span className={`size-2 rounded-full ${dot}`} aria-hidden />
         {label}
-        {sample && <SampleChip />}
       </p>
       {figure && <p className="mt-4 text-[40px] font-semibold leading-none tracking-[-0.04em] tabular-nums text-navy">{figure}</p>}
       <h3 className="mt-3 text-[21px] font-semibold leading-[1.25] tracking-[-0.02em]">{title}</h3>
@@ -265,7 +249,6 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
       >
         <MatterCard
           label="Guidance"
-          sample={brief.data.guidance === "sample"}
           figure={g ? guidanceFigure(g) : null}
           title={g ? guidanceTitle(g) : "No guidance change found"}
           detail={g?.statement ?? "We didn't find an outlook figure we could compare with the previous call."}
@@ -275,7 +258,6 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
         />
         <MatterCard
           label="Straight answers"
-          sample={brief.data.qa === "sample"}
           figure={r != null ? `${brief.summary.answered} of ${brief.summary.questions}` : null}
           title={answersTitle}
           detail={
@@ -289,7 +271,6 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
         />
         <MatterCard
           label="Biggest change vs usual"
-          sample={top?.source === "sample"}
           figure={top ? top.value_text : null}
           title={top ? topNote ?? top.name : "Nothing stood out"}
           detail={top ? `${top.meaning} ${top.name} on question #${top.order} (${top.speaker}); their usual is ${top.usual_text}.` : "Every answer stayed within the executive's usual range."}
@@ -349,7 +330,7 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
           className="mt-4 rounded-[var(--radius-card)] bg-navy p-6 text-white sm:p-8"
         >
           <p className="flex items-center gap-2 text-[13px] font-semibold text-gold">
-            What they didn't answer {brief.data.qa === "sample" && <span className="rounded-full border border-dashed border-white/40 px-1.5 text-[10px] uppercase text-white/60">Sample</span>}
+            What they didn't answer
           </p>
           <ul className="mt-4 grid gap-3">
             {brief.open_questions.map((q) => (
@@ -395,7 +376,6 @@ function StartCard({ brief, x, rank, onJump }: { brief: Brief; x: BriefExchange;
         <p className="mt-3 rounded-xl bg-canvas px-3 py-2 text-[14px] leading-[1.45] text-ink">
           <span className="font-semibold">{lead.group === "voice" ? "How it sounded: " : "How it read: "}</span>
           {note}
-          {lead.source === "sample" && <span className="ml-1.5 align-middle"><SampleChip /></span>}
         </p>
       )}
       {lead && (
@@ -428,7 +408,6 @@ function StartHere({ brief, onJump }: { brief: Brief; onJump: (id: string) => vo
       eyebrow="Start here"
       title="The three answers to check first"
       intro="Ranked by how much of the question was dodged and how far the answer moved from that executive's usual voice. If you only have five minutes, read and listen to these."
-      sample={brief.data.qa === "sample"}
     >
       <motion.div variants={stagger(0.08)} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-40px" }} className="grid gap-4 md:grid-cols-3">
         {items.map((x, i) => (
@@ -451,7 +430,6 @@ function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null
       eyebrow="The Q&A"
       title="Every question, starting with the ones they dodged"
       intro="Each card says what the analyst wanted, what management did, and the exact words that prove it. Below that, every voice and word measure for the answer, ranked by how far it moved from that executive's usual."
-      sample={brief.data.qa === "sample"}
     >
       {brief.exchanges.length === 0 && <StateCard title="No questions found">This transcript had no analyst Q&A we could pair.</StateCard>}
       {ORDER.map((verdict) => {
@@ -472,7 +450,6 @@ function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null
                   <ExchangeCard
                     exchange={x}
                     roles={roles}
-                    sample={brief.data.qa === "sample"}
                     expanded={open === x.exchange_id}
                     onToggle={() => setOpen(open === x.exchange_id ? null : x.exchange_id)}
                     extra={
@@ -514,7 +491,6 @@ function People({ brief }: { brief: Brief }) {
       eyebrow="The executives"
       title="How each executive answered compared with their usual"
       intro="Their answers on this call against their own earlier calls, every measure ranked by how far it moved. A big change is a reason to listen closely, not proof of anything."
-      sample={brief.data.qa === "sample"}
     >
       {cards.length === 0 ? (
         <StateCard title="No executive answers found" />
@@ -561,7 +537,7 @@ function People({ brief }: { brief: Brief }) {
 function Topics({ brief }: { brief: Brief }) {
   const stats = topicStats(brief.exchanges);
   return (
-    <Section id="topics" eyebrow="Topics" title="What analysts asked about" intro={topicSentence(stats)} sample={brief.data.qa === "sample"}>
+    <Section id="topics" eyebrow="Topics" title="What analysts asked about" intro={topicSentence(stats)}>
       {stats.length > 0 && (
         <Card className="p-6 sm:p-8">
           <TopicBars topics={stats} />
@@ -576,94 +552,27 @@ function Topics({ brief }: { brief: Brief }) {
 
 /* ---------- 6. Numbers ---------- */
 
-function change(row: FinancialRow) {
-  if (row.change == null) return <span className="text-ink-3">No earlier period to compare</span>;
-  const up = row.change >= 0;
-  return (
-    <span className={up ? "text-answered" : "text-deflected-ink"}>
-      {up ? "▲" : "▼"} {Math.abs(row.change * 100).toFixed(1)}%<span className="text-ink-3"> vs the quarter before</span>
-    </span>
-  );
-}
-
 function signed(x: number | null | undefined) {
   if (x == null) return "–";
   return `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(1)}%`;
 }
 
 function Numbers({ brief }: { brief: Brief }) {
-  const [all, setAll] = useState(false);
   const f = brief.financials;
   const m = brief.market;
-  const stockSample = brief.data.stock === "sample";
   return (
     <Section id="numbers" eyebrow="The numbers" title="Reported results and how the stock reacted">
-      {f.available ? (
-        <>
-          <p className="mb-4 text-[15px] text-ink-2">
-            Latest SEC filing in our snapshot: quarter ended <span className="font-semibold text-ink">{dateLabel(f.latest_period_end)}</span>.
-          </p>
-          <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-40px" }} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {f.headline.map((row) => (
-              <motion.div key={row.metric} variants={reveal} className="rounded-[var(--radius-tile)] bg-surface p-5 ring-1 ring-hairline/60">
-                <p className="text-[13px] font-medium text-ink-2">{row.metric.replace(" (loss)", "")}</p>
-                <p className="mt-2 text-[34px] font-semibold leading-none tracking-[-0.035em] tabular-nums">{money(row.value, row.unit)}</p>
-                <p className="mt-2 text-[13px]">{change(row)}</p>
-              </motion.div>
-            ))}
-          </motion.div>
-          <button onClick={() => setAll((v) => !v)} aria-expanded={all} className="mt-4 text-[14px] font-semibold text-gold-dark hover:underline">
-            {all ? "Hide the full list" : `See every reported figure (${f.all.length})`}
-          </button>
-          <AnimatePresence initial={false}>
-            {all && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="mt-3 overflow-x-auto rounded-[var(--radius-tile)] bg-surface ring-1 ring-hairline/60">
-                <table className="w-full min-w-[560px] text-left text-[14px]">
-                  <thead className="text-[12px] text-ink-3">
-                    <tr>
-                      <th className="px-4 py-2.5 font-medium">Figure</th>
-                      <th className="px-4 py-2.5 font-medium">Quarter ended</th>
-                      <th className="px-4 py-2.5 font-medium">Reported</th>
-                      <th className="px-4 py-2.5 font-medium">Change</th>
-                      <th className="px-4 py-2.5 font-medium">Filing</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {f.all.map((row) => (
-                      <tr key={`${row.metric}-${row.end}`} className="border-t border-hairline/60">
-                        <td className="px-4 py-2.5 font-medium">{row.metric.replace(" (loss)", "")}</td>
-                        <td className="px-4 py-2.5 text-ink-2">{dateLabel(row.end)}</td>
-                        <td className="px-4 py-2.5 tabular-nums">{money(row.value, row.unit)}</td>
-                        <td className="px-4 py-2.5">{change(row)}</td>
-                        <td className="px-4 py-2.5">
-                          {row.filing ? (
-                            <a href={row.filing} target="_blank" rel="noopener noreferrer" className="text-gold-dark hover:underline">
-                              SEC {"↗"}
-                            </a>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <p className="mt-3 text-[12px] text-ink-3">{f.source}. Snapshot taken {dateLabel(f.snapshot_at)}.</p>
-        </>
-      ) : (
-        <StateCard title="No SEC figures for this company">It isn't in our S&P 500 snapshot.</StateCard>
-      )}
+      <Financials f={f} />
 
       <div className="mt-12">
         <p className="mb-4 flex items-center gap-2 text-[17px] font-semibold tracking-[-0.015em]">
-          The stock after the call {stockSample && <SampleChip label="Sample data" />}
+          The stock after the call
         </p>
         {m.available && m.reaction_return != null ? (
           <>
             <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true }} className="grid gap-4 sm:grid-cols-3">
               {[
-                { label: `${m.ticker ?? brief.ticker}, next close`, value: m.reaction_return },
+                { label: `${m.ticker ?? brief.ticker} across the call`, value: m.reaction_return },
                 { label: `The market (${m.benchmark ?? "SPY"})`, value: m.benchmark_return },
                 { label: `${m.ticker ?? brief.ticker} vs the market`, value: m.excess_return },
               ].map((item) => (
@@ -676,12 +585,14 @@ function Numbers({ brief }: { brief: Brief }) {
               ))}
             </motion.div>
             <p className="mt-3 max-w-[760px] text-[12px] leading-relaxed text-ink-3">
-              From the last close before the call to the next close. This shows what happened, not a prediction: a few calls from one company are far too
-              few to say whether dodging questions moves a stock.{m.source ? ` Source: ${m.source}.` : ""}
+              {m.anchor_close_date && m.reaction_end_date ? `${dateLabel(m.anchor_close_date)} close to ${dateLabel(m.reaction_end_date)} close. ` : ""}
+              {m.note && m.note.startsWith("From the last close") ? m.note.replace(" Descriptive only.", "") + " " : "From the last close before the call to the next close. "}
+              This shows what happened, not a prediction: a few calls from one company are far too few to say whether dodging questions moves a
+              stock.{m.source ? ` Source: ${m.source}.` : ""}
             </p>
           </>
         ) : (
-          <p className="text-[15px] text-ink-2">No price data for this call on this computer yet.</p>
+          <p className="text-[15px] text-ink-2">{m.note || "No price data for this call on this computer yet."}</p>
         )}
       </div>
     </Section>
@@ -692,7 +603,6 @@ function Numbers({ brief }: { brief: Brief }) {
 
 const KIND: Record<DataKind, { label: string; className: string }> = {
   real: { label: "Real", className: "bg-answered-tint text-answered" },
-  sample: { label: "Sample", className: "border border-dashed border-ink-3/60 text-ink-3" },
   mixed: { label: "Partly real", className: "bg-partial-tint text-partial-ink" },
   none: { label: "Not available", className: "bg-fill text-ink-3" },
 };
@@ -701,12 +611,17 @@ function Trust({ brief }: { brief: Brief }) {
   const status = useBriefStatus();
   const ready = Boolean(status.data?.ollama.running && status.data?.ollama.model_available);
   const rows: { label: string; kind: DataKind; note: string }[] = [
+    {
+      label: "Transcript",
+      kind: "real",
+      note: brief.call.origin === "sourced" ? "Podcast replay found by the sourcing agent, transcribed by Whisper" : brief.call.origin === "upload" ? "Uploaded transcript" : "Published call transcript",
+    },
     { label: "Questions, verdicts and quotes", kind: brief.data.qa, note: brief.scorer.model ? `Judged by ${modelLabel(brief.scorer.model)}, locally` : "" },
     { label: "Word measures", kind: brief.data.words, note: "Computed from the transcript" },
-    { label: "Voice measures", kind: brief.data.voice, note: brief.data.voice === "real" ? "From the call recording" : "Placeholders until the recording is processed" },
-    { label: "Guidance", kind: brief.data.guidance, note: brief.data.guidance === "real" ? "Cited from both calls" : "" },
-    { label: "Reported results", kind: brief.data.financials, note: "SEC filings" },
-    { label: "Stock reaction", kind: brief.data.stock, note: brief.data.stock === "real" ? "WRDS daily prices" : "" },
+    { label: "Voice measures", kind: brief.data.voice, note: brief.data.voice === "none" ? "This call's recording wasn't measured" : "From the call recording" },
+    { label: "Guidance", kind: brief.data.guidance, note: brief.data.guidance === "real" ? "Cited from both calls" : "Only shown where it has been checked against both calls" },
+    { label: "Reported results", kind: brief.data.financials, note: brief.financials.source ?? "SEC filings" },
+    { label: "Stock reaction", kind: brief.data.stock, note: brief.market.source ?? "" },
   ];
   return (
     <Section id="trust" eyebrow="Can you trust it?" title="What's real on this page, and how we check the AI">
@@ -754,7 +669,7 @@ function Next({ brief }: { brief: Brief }) {
           <div className="absolute -right-24 -top-24 size-80 rounded-full bg-gold/20 blur-3xl" />
         </div>
         <h2 className="text-display relative">Look up another company</h2>
-        <p className="relative mx-auto mt-3 max-w-[520px] text-[17px] text-white/70">Any S&P 500 name. NVIDIA has live data; the rest show a labeled sample.</p>
+        <p className="relative mx-auto mt-3 max-w-[520px] text-[17px] text-white/70">Any listed company. If we haven't analyzed it yet, one click finds its calls and does it.</p>
         <div className="relative mx-auto mt-8 max-w-[560px]">
           <TickerSearch showSuggestions={false} />
         </div>
@@ -800,7 +715,7 @@ export default function BriefPage() {
   const reduce = useReducedMotion();
   const { data: brief, error, isPending, isPlaceholderData, refetch } = useBrief(symbol, callId);
   const [open, setOpen] = useState<string | null>(null);
-  const callKey = brief?.call.call_id;
+  const callKey = brief && brief.analyzed ? brief.call.call_id : undefined;
 
   useEffect(() => setOpen(null), [callKey]);
 
@@ -824,10 +739,10 @@ export default function BriefPage() {
       </div>
     );
   }
+  if (!brief.analyzed) return <PendingBrief brief={brief} onReady={() => refetch()} />;
   return (
     <div className={`transition-opacity duration-300 ${isPlaceholderData ? "opacity-60" : ""}`} aria-busy={isPlaceholderData}>
       <LocalNav title={`${brief.company.name} · ${quarterLabel(brief.call.fiscal_quarter)}`} sections={SECTIONS} />
-      {!brief.analyzed && <SampleBanner brief={brief} />}
       <Hero brief={brief} onCall={(id) => setParams({ call: id }, { replace: false })} />
       <Notices brief={brief} />
       <WhatMatters brief={brief} onJump={jump} />

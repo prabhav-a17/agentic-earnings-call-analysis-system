@@ -165,7 +165,7 @@ class CallReview(BaseModel):
     period_label: str | None = None
     call_date: str
     source_url: str | None = None
-    origin: Literal["library", "upload", "fixture"] = "library"
+    origin: Literal["library", "upload", "sourced", "fixture"] = "library"
     executives: list[Executive]
     summary: Summary
     exchanges: list[Exchange]

@@ -207,7 +207,7 @@ export interface Comparison {
   group: "voice" | "words";
   help: string;
   origin: string;
-  source: "real" | "sample";
+  source: "real" | "none";
   headline?: boolean;
   measured: string;
   meaning: string;
@@ -301,15 +301,75 @@ export interface FinancialRow {
   change: number | null;
 }
 
-export type DataKind = "real" | "sample" | "mixed" | "none";
+export type DataKind = "real" | "mixed" | "none";
+
+export type StepState = "waiting" | "running" | "done" | "failed";
+
+export interface AnalysisJob {
+  ticker: string;
+  state: "none" | "running" | "done" | "failed" | "blocked" | "busy";
+  company?: string;
+  started_at?: string;
+  finished_at?: string | null;
+  error?: string | null;
+  steps?: { id: string; label: string; state: StepState; detail: string | null }[];
+  log?: string[];
+  result?: { calls: number; exchanges: Record<string, number>; named_answers: Record<string, string>; voice_answers: Record<string, number>; scorer: string } | null;
+}
+
+export interface AnalyzeRequirements {
+  whisper: boolean;
+  whisper_model: boolean;
+  ollama: { running: boolean; model_available: boolean; host: string };
+  ready: boolean;
+  missing: string[];
+}
+
+export interface BriefFinancials {
+  available: boolean;
+  snapshot_at: string | null;
+  latest_period_end: string | null;
+  headline: FinancialRow[];
+  all: FinancialRow[];
+  source: string | null;
+}
+
+export interface BriefCompany {
+  ticker: string;
+  name: string;
+  sector: string | null;
+  industry: string | null;
+  in_sp500: boolean;
+}
+
+/** A company with no analyzed call yet. */
+export interface PendingBrief {
+  schema: string;
+  ticker: string;
+  analyzed: false;
+  company: BriefCompany;
+  analysis: AnalysisJob;
+  requirements: AnalyzeRequirements;
+  financials: BriefFinancials;
+  data: { qa: DataKind; words: DataKind; voice: DataKind; financials: DataKind; stock: DataKind; guidance: DataKind };
+}
 
 export interface Brief {
   schema: string;
   ticker: string;
-  company: { ticker: string; name: string; sector: string | null; industry: string | null; in_sp500: boolean };
-  analyzed: boolean;
+  company: BriefCompany;
+  analyzed: true;
+  analysis?: AnalysisJob;
   calls: BriefCall[];
-  call: { call_id: string; fiscal_quarter: string; call_date: string | null; period_label: string | null; origin: string; source_url?: string | null };
+  call: {
+    call_id: string;
+    fiscal_quarter: string;
+    call_date: string | null;
+    period_label: string | null;
+    origin: string;
+    source_url?: string | null;
+    transcript?: string | null;
+  };
   data: { qa: DataKind; words: DataKind; voice: DataKind; financials: DataKind; stock: DataKind; guidance: DataKind };
   summary: Summary;
   history: BriefCall[];
@@ -323,7 +383,7 @@ export interface Brief {
   guidance: Guidance[];
   takeaways: Takeaway[];
   executive_cards: ExecutiveCard[];
-  financials: { available: boolean; snapshot_at: string | null; latest_period_end: string | null; headline: FinancialRow[]; all: FinancialRow[]; source: string | null };
+  financials: BriefFinancials;
   market: CallReview["market"];
   measures: { id: string; name: string; group: string; help: string; origin: string }[];
 }
@@ -346,4 +406,5 @@ export interface CompanyHit {
 export interface BriefStatus {
   notes_model: string;
   ollama: { running: boolean; model_available: boolean; host: string };
+  analyze?: AnalyzeRequirements;
 }

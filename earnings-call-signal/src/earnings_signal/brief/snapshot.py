@@ -59,9 +59,7 @@ def comparable(fact: dict, facts: list[dict]) -> dict | None:
     return max(prior, key=lambda f: f["end"]) if prior else None
 
 
-def financials(ticker: str) -> dict:
-    c = company(ticker)
-    facts = (c or {}).get("facts") or []
+def _assemble(facts: list[dict], source: str | None, as_of: str | None) -> dict:
     rows = []
     for fact in facts:
         prior = comparable(fact, facts)
@@ -79,6 +77,23 @@ def financials(ticker: str) -> dict:
         if row:
             headline.append(row)
     rows.sort(key=lambda r: (r["end"], r["metric"]), reverse=True)
-    return {"available": bool(rows), "snapshot_at": snapshot().get("snapshot_at_utc"), "latest_period_end": latest_end,
-            "headline": headline, "all": rows,
-            "source": "SEC XBRL frames (S&P 500 snapshot bundled with Callroom)" if rows else None}
+    return {"available": bool(rows), "snapshot_at": as_of, "latest_period_end": latest_end,
+            "headline": headline, "all": rows, "source": source if rows else None}
+
+
+def financials(ticker: str, live: bool = True) -> dict:
+    """Headline SEC figures: the newer of the bundled S&P 500 snapshot and SEC EDGAR's live XBRL data."""
+    c = company(ticker)
+    bundled = _assemble((c or {}).get("facts") or [], "SEC XBRL frames (S&P 500 snapshot bundled with Callroom)",
+                        snapshot().get("snapshot_at_utc"))
+    if not live:
+        return bundled
+    from datetime import datetime, timezone
+
+    from earnings_signal.brief import sec
+
+    facts, _ = sec.facts(ticker)
+    fresh = _assemble(facts, "SEC EDGAR XBRL company facts (live)", datetime.now(timezone.utc).isoformat()) if facts else None
+    if fresh and fresh["available"] and (not bundled["available"] or fresh["latest_period_end"] > bundled["latest_period_end"]):
+        return fresh
+    return bundled

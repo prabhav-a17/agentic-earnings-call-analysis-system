@@ -536,14 +536,15 @@ live call processing or feature extraction.
 
 ## Callroom trader brief (final demo)
 
-One plain-English page per company and call at `http://127.0.0.1:8000/app`. Search any S&P 500
-company. NVIDIA has live data (real transcripts, verdicts, quotes and word measures). Every other
-company opens with real SEC figures and a clearly labeled sample call. On each page:
+One plain-English page per company and call at `http://127.0.0.1:8000/app`. Search any listed
+company. Nothing on the page is simulated: a company whose calls haven't been analyzed yet shows its
+SEC figures and an **Analyze** button that runs the repo's agents on its real calls (below). On each
+analyzed call's page:
 
 - what matters on the call: the guidance change with quotes from both calls, how many questions got a straight answer, the biggest change from the executive's usual, and the questions management didn't answer;
 - the three answers to check first (most dodged, biggest move from the executive's usual voice);
 - every question with its verdict and checked quote, plus all voice and word measures for the answer, ranked by how far each moved from that executive's earlier answers, each with a one-line note written by a local Llama model;
-- each executive on the call against their earlier calls, topics, SEC results, the stock's reaction, and what is real versus sample on the page.
+- each executive on the call against their earlier calls, topics, SEC results, the stock's reaction, and where every part of the page comes from.
 
 ```bash
 python scripts/refresh_review_reports.py   # once after pulling: recompute executive comparisons from saved reviews
@@ -556,9 +557,10 @@ The notes are checked before they are shown (16 words at most, every number must
 no guesses about feelings, honesty or the stock) and fall back to a template sentence otherwise.
 Without Ollama the page still works with template notes.
 
-Voice measures are real wherever the audio pipeline has aligned the call's Q&A (for NVIDIA: FY2026 Q4
-through FY2027 Q3, with Prabhav's 11 stored measures plus Rahil's three volume-normalized ones computed
-from the recording) and labeled samples elsewhere. To rebuild them from the call database:
+Voice measures appear wherever a call's recording was measured (for the NVIDIA transcript library:
+FY2026 Q4 through FY2027 Q3, with Prabhav's 11 stored measures plus Rahil's three volume-normalized
+ones computed from the recording; for podcast-sourced calls: every answer whose recording was found).
+Calls without a measured recording show no voice measures. To rebuild NVIDIA's from the call database:
 
 ```bash
 python scripts/export_brief_voice.py --db /path/to/earnings_signal.db --audio-dir /path/to/data/processed
@@ -566,4 +568,34 @@ python scripts/export_brief_voice.py --db /path/to/earnings_signal.db --audio-di
 
 Answer clips play when the standardized recordings (`*_16000hz_mono.wav`) are in `data/processed`
 (or set `BRIEF_AUDIO_DIR`). API: `GET /api/brief/companies?q=`, `GET /api/brief/{ticker}?call_id=`,
-`GET /api/brief/{ticker}/notes?scope=answer:<exchange_id>|executive:<name>`, `GET /api/brief/audio/{call_id}/{exchange_id}`.
+`GET /api/brief/{ticker}/notes?scope=answer:<exchange_id>|executive:<name>`, `GET /api/brief/audio/{call_id}/{exchange_id}`,
+`POST /api/brief/{ticker}/analyze?max_calls=4` and `GET /api/brief/{ticker}/analyze` (progress).
+
+### Analyze any company
+
+The Analyze button (or the same steps by hand) runs, on this computer:
+
+1. **Find** - Rahil's sourcing agent (`scripts/source_earnings_calls.py TICKER:Name --max-calls 4 --transcribe-all`) searches Apple Podcasts for public earnings-call replay feeds, downloads the newest calls and transcribes them with local Whisper;
+2. **Label** - the Q&A labeling agent (`scripts/label_qa_speakers.py --ticker TICKER --all-calls`) finds where the Q&A starts and tags operator, analyst and executive lines;
+3. **Judge** - `brief.analyze` re-cuts the Q&A at sentence level (Whisper rows ignore speaker changes), takes analyst names and firms from the operator's introductions and the publisher's episode notes, names the executive answering from hand-offs and voice pitch, and scores every exchange with the same Qwen judge and quote check as the transcript library;
+4. **Measure** - voice measures per answer from the recording (the audio pipeline's acoustic code plus Rahil's measures), history from the company's earlier sourced calls, and the stock's move from daily closing prices.
+
+Before the first run: `pip install -e ".[transcription]"`, `python scripts/download_whisper_model.py`
+(or copy `data/models/base.pt`), and `ollama pull qwen3:8b` with `ollama serve` running (without it the
+answers are judged by the keyword rules, and the page says so). Set `SEC_USER_AGENT="Your Name you@email"`
+so SEC EDGAR accepts the live figure requests. A new company takes roughly 30-40 minutes the first time
+(downloading and transcribing three or four hour-long calls); after that its page loads instantly. Results
+go to `data/outputs/review/sourced/` and `data/processed/brief_voice/`. When the transcript library already
+has a call, the library's version is shown instead of the podcast one.
+
+How well the podcast path matches published transcripts (`python scripts/validate_sourced_calls.py --ticker NVDA`,
+five NVIDIA calls FY2026 Q3 - FY2027 Q3 against the transcript library): 43 of 44 exchanges found (median
+answer word overlap 0.92), all 43 firms right, analyst names right on 42 (the other is a Whisper spelling of
+an analyst the publisher didn't list), and executives named on 36 of 45 answers (79% of answer words), all 36
+right; the 9 left as "Management" are mostly on the one call without a recording on this machine. Speaker
+naming relies on hand-offs and voice pitch, so two executives with similar voices stay "Management" unless a
+hand-off names them.
+
+Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. A replay's
+date is its publication date, not a verified call time, so the window runs from the last close before that
+date to the first close after it; SPY over the same window is the market's move. Descriptive only.

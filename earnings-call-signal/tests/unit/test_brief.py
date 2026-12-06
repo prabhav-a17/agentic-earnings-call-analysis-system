@@ -25,35 +25,56 @@ def _library(folder: Path, dates=("2026-02-01", "2026-05-01", "2026-08-01")) -> 
     return [c.meta["call_id"] for c in calls]
 
 
-def test_any_ticker_gets_a_labeled_deterministic_sample(tmp_path):
-    first = builder.build_brief("zzzz", review_dir=tmp_path)
-    again = builder.build_brief("ZZZZ", review_dir=tmp_path)
-    assert first == again
-    assert first["analyzed"] is False and first["data"]["qa"] == "sample" and first["data"]["voice"] == "sample"
-    assert first["company"]["name"] == "ZZZZ" and first["financials"]["available"] is False
-    measures_ = first["exchanges"][0]["measures"]
-    assert len(measures_) == len(ANSWER_MEASURES)
-    scored = [abs(c["z"]) for c in measures_ if c["z"] is not None]
-    assert scored == sorted(scored, reverse=True)
-    assert all("Analyst" in x["analyst"] and x["speaker"] in {"The CEO", "The CFO"} for x in first["exchanges"])
+def _offline(monkeypatch, tmp_path):
+    """No network in tests: SEC EDGAR and price sources are unreachable."""
+    from earnings_signal.brief import prices, sec
+
+    monkeypatch.setattr(sec, "_get_json", lambda url, timeout=10.0: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(sec, "CACHE_DIR", tmp_path / "sec")
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=8.0: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(prices, "CACHE_DIR", tmp_path / "prices")
 
 
-def test_analyzed_company_uses_real_words_and_labels_sample_voice(tmp_path):
+def test_unanalyzed_company_shows_only_real_facts_and_the_analyze_status(tmp_path, monkeypatch):
+    _offline(monkeypatch, tmp_path)
+    brief = builder.build_brief("zzzz", review_dir=tmp_path)
+    assert brief["analyzed"] is False and brief["company"]["name"] == "ZZZZ"
+    assert "exchanges" not in brief and brief["call"] is None and brief["calls"] == []
+    assert {brief["data"][k] for k in ("qa", "words", "voice", "stock", "guidance")} == {"none"}
+    assert brief["analysis"]["state"] == "none" and "ready" in brief["requirements"]
+
+
+def test_unknown_ticker_is_not_found_when_the_sec_list_is_available(tmp_path, monkeypatch):
+    from earnings_signal.brief import sec
+
+    _offline(monkeypatch, tmp_path)
+    monkeypatch.setattr(sec, "ticker_table", lambda cache_dir=None: {"0": {"cik_str": 1, "ticker": "ACME", "title": "Acme"}})
+    try:
+        builder.build_brief("ZZZZ", review_dir=tmp_path)
+    except LookupError:
+        pass
+    else:
+        raise AssertionError("expected LookupError")
+
+
+def test_analyzed_company_without_recordings_has_no_voice_measures(tmp_path, monkeypatch):
+    _offline(monkeypatch, tmp_path)
     ids = _library(tmp_path)
     brief = builder.build_brief("ACME", review_dir=tmp_path)
     assert brief["analyzed"] and brief["call"]["call_id"] == ids[-1]
-    assert brief["data"]["qa"] == "real" and brief["data"]["words"] == "real" and brief["data"]["voice"] == "sample"
+    assert brief["data"]["qa"] == "real" and brief["data"]["words"] == "real" and brief["data"]["voice"] == "none"
+    assert brief["data"]["stock"] == "none" and brief["market"]["available"] is False
     assert [h["call_id"] for h in brief["history"]] == ids[:2]
     first = brief["exchanges"][0]["measures"]
-    assert {c["source"] for c in first if c["group"] == "words"} == {"real"}
-    assert {c["source"] for c in first if c["group"] == "voice"} == {"sample"}
+    assert {c["source"] for c in first} == {"real"} and {c["group"] for c in first} == {"words"}
     ranked = [c["z"] is None for c in first]
     assert ranked == sorted(ranked)  # comparisons without history come last
     earlier = builder.build_brief("ACME", call_id=ids[0], review_dir=tmp_path)
     assert earlier["history"] == [] and all(c["flag"] == "too_new" for c in earlier["exchanges"][0]["measures"])
 
 
-def test_real_voice_export_replaces_the_sample_values(tmp_path, monkeypatch):
+def test_real_voice_export_adds_voice_measures(tmp_path, monkeypatch):
+    _offline(monkeypatch, tmp_path)
     ids = _library(tmp_path)
     voice_dir = tmp_path / "brief_voice"
     voice_dir.mkdir()
@@ -96,8 +117,10 @@ class FakeLLM:
 
 def test_notes_come_from_the_model_are_checked_and_cached(tmp_path, monkeypatch):
     monkeypatch.setattr(notes, "CACHE", tmp_path / "notes.jsonl")
-    brief = builder.build_brief("ZZZZ", review_dir=tmp_path)
-    row = brief["exchanges"][0]
+    _offline(monkeypatch, tmp_path)
+    _library(tmp_path, dates=("2026-02-01", "2026-03-01", "2026-04-01", "2026-05-01"))
+    brief = builder.build_brief("ACME", review_dir=tmp_path)
+    row = next(x for x in brief["exchanges"] if sum(c["flag"] != "too_new" for c in x["measures"]) >= 2)
     scored = [c for c in row["measures"] if c["flag"] != "too_new"]
     good, bad = scored[0], scored[1]
     reply = {"notes": [{"id": good["metric"], "note": "Noticeably different from usual on this one."},
@@ -113,6 +136,7 @@ def test_notes_come_from_the_model_are_checked_and_cached(tmp_path, monkeypatch)
 
 
 def test_brief_api(tmp_path, monkeypatch):
+    _offline(monkeypatch, tmp_path)
     _library(tmp_path)
     monkeypatch.setattr(builder, "REVIEW_DIR", tmp_path)
     monkeypatch.setattr(brief_routes, "build_brief", lambda t, c=None: builder.build_brief(t, c, review_dir=tmp_path))

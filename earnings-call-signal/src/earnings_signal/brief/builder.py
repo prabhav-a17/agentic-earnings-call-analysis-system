@@ -1,9 +1,11 @@
 """Assemble the trader brief for one company and call.
 
-Analyzed companies (NVIDIA in the demo library, plus any uploaded transcript) use their saved
-CallReview files: real questions, verdicts, quotes and word measures. Voice measures are real when
-the audio pipeline's export exists for the call, otherwise sample values. Every other ticker gets a
-labeled sample call. SEC facts come from the bundled S&P 500 snapshot for every listed company.
+Every number on the page is real. A company's calls come from its saved CallReview files: the
+FactSet transcript library, uploaded transcripts, and calls found and transcribed by the sourcing
+agents (``brief.analyze``). Voice measures appear only where a call's recording was measured
+(``data/processed/brief_voice``). A company with no analyzed call yet gets its SEC figures and an
+"analyze" status instead of a call. SEC figures come from the bundled S&P 500 snapshot or live from
+SEC EDGAR, and the stock's move from saved market data or daily closing prices.
 """
 
 from __future__ import annotations
@@ -14,11 +16,10 @@ from functools import lru_cache
 from pathlib import Path
 from statistics import mean
 
+from earnings_signal.brief import jobs
 from earnings_signal.brief import snapshot as snap
 from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display, meaning
-from earnings_signal.brief.measures import (History, answer_text, compare, rank, real_voice, sample_voice,
-                                            sample_words, template_note, word_values)
-from earnings_signal.brief.sample import sample_review
+from earnings_signal.brief.measures import History, answer_text, compare, rank, real_voice, template_note, word_values
 from earnings_signal.review.library import REVIEW_DIR
 
 TICKER = re.compile(r"^[A-Za-z][A-Za-z.]{0,9}$")
@@ -30,7 +31,7 @@ VOICE_IDS = [m.id for m in VOICE]
 
 def _review_files(review_dir: Path) -> list[tuple[Path, str]]:
     files = []
-    for folder, origin in ((review_dir, "library"), (review_dir / "uploads", "upload")):
+    for folder, origin in ((review_dir, "library"), (review_dir / "uploads", "upload"), (review_dir / "sourced", "sourced")):
         if folder.exists():
             files += [(path, origin) for path in sorted(folder.glob("*.json")) if path.name != "index.json"]
     return files
@@ -46,12 +47,15 @@ def _read(path: str, mtime: float) -> dict | None:  # noqa: ARG001 - mtime is pa
 
 
 def load_reviews(review_dir: Path = REVIEW_DIR) -> list[dict]:
+    """Every saved review. A call found by the sourcing agents is dropped when the transcript library
+    already has the same company and quarter (the published transcript is the better source)."""
     reviews = []
     for path, origin in _review_files(review_dir):
         data = _read(str(path), path.stat().st_mtime)
         if data:
             reviews.append({**data, "origin": data.get("origin") or origin})
-    return reviews
+    library = {(r["ticker"].upper(), r["fiscal_quarter"]) for r in reviews if r["origin"] == "library"}
+    return [r for r in reviews if r["origin"] != "sourced" or (r["ticker"].upper(), r["fiscal_quarter"]) not in library]
 
 
 def analyzed_tickers(review_dir: Path = REVIEW_DIR) -> dict[str, dict]:
@@ -68,42 +72,30 @@ def analyzed_tickers(review_dir: Path = REVIEW_DIR) -> dict[str, dict]:
 # ---------- per-answer measures ----------
 
 def _measure(ticker: str, review: dict, exchange: dict, voice_export: dict | None) -> tuple[str, dict, dict, str | None, dict | None]:
-    """(speaker, values, sources per group, audio url, exported voice history) for one exchange."""
+    """(speaker, values, sources per group, audio url, exported voice history) for one exchange.
+
+    Word measures come from the answer text. Voice measures exist only when the call's recording was
+    measured; otherwise they are left out (source "none")."""
     speaker, text = answer_text(exchange)
-    key = exchange["exchange_id"]
-    if review.get("origin") == "sample":
-        words = sample_words(ticker, speaker, key)
-        return speaker, {**sample_voice(ticker, speaker, key, words["answer_words"]), **words}, \
-            {"voice": "sample", "words": "sample"}, None, None
     words = word_values(exchange.get("question", ""), text)
-    exported = (voice_export or {}).get(key) or {}
+    exported = (voice_export or {}).get(exchange["exchange_id"]) or {}
     if exported.get("metrics"):
         voice = {measure_id: exported["metrics"].get(measure_id) for measure_id in VOICE_IDS}
         return speaker, {**voice, **words}, {"voice": "real", "words": "real"}, exported.get("audio_url"), exported.get("history")
-    return speaker, {**sample_voice(ticker, speaker, key, words["answer_words"]), **words}, \
-        {"voice": "sample", "words": "real"}, None, None
+    return speaker, {**{measure_id: None for measure_id in VOICE_IDS}, **words}, {"voice": "none", "words": "real"}, None, None
 
 
 def _histories(ticker: str, earlier: list[dict]) -> dict[tuple[str, str, str], History]:
-    """History per (speaker, group, source) from earlier calls, so real and sample values never mix."""
+    """History per (speaker, group, source) from earlier calls."""
     histories: dict[tuple[str, str, str], History] = {}
     for review in earlier:
-        export = real_voice(review["call_id"]) if review.get("origin") != "sample" else None
+        export = real_voice(review["call_id"])
         for exchange in review["exchanges"]:
             speaker, values, sources, _, _ = _measure(ticker, review, exchange, export)
             for measure in ANSWER_MEASURES:
                 key = (speaker, measure.group, sources[measure.group])
                 histories.setdefault(key, History()).add(measure.id, values.get(measure.id), review["call_id"])
     return histories
-
-
-def _sample_earlier(ticker: str, review: dict) -> list[dict]:
-    """Three placeholder earlier calls with the same executives, for sample companies."""
-    calls = []
-    for k in (3, 2, 1):
-        exchanges = [{**x, "exchange_id": f"{x['exchange_id']}-prior{k}"} for x in review["exchanges"]]
-        calls.append({"call_id": f"{review['call_id']}-prior{k}", "origin": "sample", "exchanges": exchanges})
-    return calls
 
 
 def _exported_history(voice_history: dict) -> History:
@@ -143,9 +135,6 @@ def _counts(review: dict) -> dict:
 
 
 def _guidance(review: dict) -> tuple[list[dict], list[dict], str]:
-    if review.get("origin") == "sample":
-        g = review["sample_guidance"]
-        return [{**g, "prior_quote": None, "current_quote": None}], [], "sample"
     report = snap.curated_report(review["call_id"])
     if not report:
         return [], [], "none"
@@ -206,31 +195,60 @@ def _executive_cards(review: dict, answers: list[dict], histories: dict) -> list
     return cards
 
 
+def _market(review: dict) -> dict:
+    """Saved market data for the call, else the stock's move from daily closing prices."""
+    market = review.get("market") or {}
+    if market.get("available"):
+        return market
+    from earnings_signal.brief import prices
+
+    try:
+        return prices.reaction(review["ticker"], review.get("call_date"))
+    except Exception:  # noqa: BLE001 - no prices is shown as "not available"
+        return {**market, "available": False}
+
+
+def pending_brief(ticker: str) -> dict:
+    """A company with no analyzed call yet: who it is, its SEC figures and the analysis status."""
+    listed = snap.company(ticker)
+    financials = snap.financials(ticker)
+    name = (listed or {}).get("name")
+    if not name:
+        from earnings_signal.brief import sec
+
+        name = (sec.lookup(ticker) or {}).get("name")
+        if not name and not financials["available"] and sec.ticker_table() is not None:
+            raise LookupError(ticker)  # the SEC's list was checked and has no such ticker
+    return {
+        "schema": "trader-brief-v1", "ticker": ticker, "analyzed": False,
+        "company": {"ticker": ticker, "name": name or ticker, "sector": (listed or {}).get("sector"),
+                    "industry": (listed or {}).get("industry"), "in_sp500": bool(listed)},
+        "analysis": jobs.status(ticker), "requirements": jobs.requirements(),
+        "financials": financials, "calls": [], "call": None,
+        "data": {"qa": "none", "words": "none", "voice": "none",
+                 "financials": "real" if financials["available"] else "none", "stock": "none", "guidance": "none"},
+    }
+
+
 def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVIEW_DIR) -> dict:
     ticker = ticker.upper()
     if not TICKER.match(ticker):
         raise LookupError(ticker)
+    calls = _calls_for(load_reviews(review_dir), ticker)
+    if not calls:
+        if call_id:
+            raise LookupError(call_id)
+        return pending_brief(ticker)
     listed = snap.company(ticker)
-    reviews = load_reviews(review_dir)
-    calls = _calls_for(reviews, ticker)
-    analyzed = bool(calls)
     financials = snap.financials(ticker)
-    if analyzed:
-        review = next((r for r in calls if r["call_id"] == call_id), None) if call_id else calls[-1]
-        if review is None:
-            raise LookupError(call_id)
-        earlier = [r for r in calls if r["call_date"] < review["call_date"]]
-        history_counts = [_counts(r) for r in earlier]
-    else:
-        name = (listed or {}).get("name") or ticker
-        review = sample_review(ticker, name, financials.get("latest_period_end"))
-        if call_id and call_id != review["call_id"]:
-            raise LookupError(call_id)
-        earlier = _sample_earlier(ticker, review)
-        history_counts = review["sample_history"]
+    review = next((r for r in calls if r["call_id"] == call_id), None) if call_id else calls[-1]
+    if review is None:
+        raise LookupError(call_id)
+    earlier = [r for r in calls if r["call_date"] < review["call_date"]]
+    history_counts = [_counts(r) for r in earlier]
 
     histories = _histories(ticker, earlier)
-    export = real_voice(review["call_id"]) if analyzed else None
+    export = real_voice(review["call_id"])
     answers, exchanges = [], []
     for exchange in review["exchanges"]:
         speaker, values, sources, audio_url, voice_history = _measure(ticker, review, exchange, export)
@@ -254,25 +272,24 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
                       for x in exchanges for sub in (x.get("sub_questions") or []) if sub.get("verdict") == "deflected"][:6]
     guidance, takeaways, guidance_source = _guidance(review)
     voice_sources = {a["sources"]["voice"] for a in answers}
-    market = review.get("market") or {"available": False}
-    stock_source = "sample" if review.get("origin") == "sample" else ("real" if market.get("available") else "none")
+    market = _market(review)
 
     return {
         "schema": "trader-brief-v1",
         "ticker": ticker,
-        "company": {"ticker": ticker, "name": review["company"] if analyzed else (listed or {}).get("name") or review["company"],
-                    "sector": (listed or {}).get("sector"), "industry": (listed or {}).get("industry"),
-                    "in_sp500": bool(listed)},
-        "analyzed": analyzed,
-        "calls": [_counts(r) for r in calls] if analyzed else [_counts(review)],
+        "company": {"ticker": ticker, "name": review["company"], "sector": (listed or {}).get("sector"),
+                    "industry": (listed or {}).get("industry"), "in_sp500": bool(listed)},
+        "analyzed": True,
+        "analysis": jobs.status(ticker),
+        "calls": [_counts(r) for r in calls],
         "call": {"call_id": review["call_id"], "fiscal_quarter": review["fiscal_quarter"], "call_date": review.get("call_date"),
                  "period_label": review.get("period_label"), "origin": review.get("origin"),
-                 "source_url": review.get("source_url")},
-        "data": {"qa": "sample" if not analyzed else "real",
-                 "words": "sample" if not analyzed else "real",
+                 "source_url": review.get("source_url"),
+                 "transcript": (review.get("provenance") or {}).get("transcript_format")},
+        "data": {"qa": "real", "words": "real",
                  "voice": voice_sources.pop() if len(voice_sources) == 1 else "mixed",
                  "financials": "real" if financials["available"] else "none",
-                 "stock": stock_source, "guidance": guidance_source},
+                 "stock": "real" if market.get("available") else "none", "guidance": guidance_source},
         "summary": review["summary"],
         "history": history_counts,
         "executives": review.get("executives") or [],
