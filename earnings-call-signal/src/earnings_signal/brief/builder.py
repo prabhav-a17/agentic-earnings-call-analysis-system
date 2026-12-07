@@ -17,10 +17,14 @@ from pathlib import Path
 from statistics import mean
 
 from earnings_signal.brief import jobs
+from earnings_signal.brief import labels as speaker_labels
 from earnings_signal.brief import snapshot as snap
 from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display, meaning
 from earnings_signal.brief.measures import History, answer_text, compare, rank, real_voice, template_note, word_values
+from earnings_signal.brief.speakers import MANAGEMENT
+from earnings_signal.review.deviation import call_stats, compare_with_history, largest_change
 from earnings_signal.review.library import REVIEW_DIR
+from earnings_signal.review.schema import Exchange
 
 TICKER = re.compile(r"^[A-Za-z][A-Za-z.]{0,9}$")
 VERDICT_WEIGHT = {"deflected": 2.0, "partial": 1.0, "answered": 0.0}
@@ -71,27 +75,45 @@ def analyzed_tickers(review_dir: Path = REVIEW_DIR) -> dict[str, dict]:
 
 # ---------- per-answer measures ----------
 
+def _voice_is_theirs(review: dict, exchange: dict, exported: dict, speaker: str) -> bool:
+    """Was the measured stretch of a podcast-sourced call spoken by ``speaker`` (after any labels)?
+    Voice of unnamed answers is not compared with anything: they may be different people."""
+    if review.get("origin") != "sourced":
+        return True
+    if speaker == MANAGEMENT:
+        return False
+    if exported.get("text"):
+        return any(t.get("speaker") == speaker and t.get("text", "").startswith(exported["text"])
+                   for t in exchange.get("answer_turns") or [])
+    return exported.get("speaker") == speaker
+
+
 def _measure(ticker: str, review: dict, exchange: dict, voice_export: dict | None) -> tuple[str, dict, dict, str | None, dict | None]:
     """(speaker, values, sources per group, audio url, exported voice history) for one exchange.
 
     Word measures come from the answer text. Voice measures exist only when the call's recording was
-    measured; otherwise they are left out (source "none")."""
+    measured; otherwise they are left out (source "none"). Podcast-sourced calls store no voice
+    history: it is built here from the same person's earlier named answers."""
     speaker, text = answer_text(exchange)
     words = word_values(exchange.get("question", ""), text)
     exported = (voice_export or {}).get(exchange["exchange_id"]) or {}
-    if exported.get("metrics"):
+    if exported.get("metrics") and _voice_is_theirs(review, exchange, exported, speaker):
         voice = {measure_id: exported["metrics"].get(measure_id) for measure_id in VOICE_IDS}
-        return speaker, {**voice, **words}, {"voice": "real", "words": "real"}, exported.get("audio_url"), exported.get("history")
-    return speaker, {**{measure_id: None for measure_id in VOICE_IDS}, **words}, {"voice": "none", "words": "real"}, None, None
+        history = exported.get("history") if review.get("origin") != "sourced" else None
+        return speaker, {**voice, **words}, {"voice": "real", "words": "real"}, exported.get("audio_url"), history
+    return (speaker, {**{measure_id: None for measure_id in VOICE_IDS}, **words}, {"voice": "none", "words": "real"},
+            exported.get("audio_url"), None)
 
 
 def _histories(ticker: str, earlier: list[dict]) -> dict[tuple[str, str, str], History]:
-    """History per (speaker, group, source) from earlier calls."""
+    """History per (speaker, group, source) from earlier calls. Only answers whose speaker is known
+    (named in the transcript or the call, or labeled on the page) count toward a person's usual; a
+    best guess does not."""
     histories: dict[tuple[str, str, str], History] = {}
     for review in earlier:
         export = real_voice(review["call_id"])
         for exchange in review["exchanges"]:
-            speaker, values, sources, _, _ = _measure(ticker, review, exchange, export)
+            speaker, values, sources, _, _ = _measure(ticker, review, speaker_labels.confirmed_only(exchange), export)
             for measure in ANSWER_MEASURES:
                 key = (speaker, measure.group, sources[measure.group])
                 histories.setdefault(key, History()).add(measure.id, values.get(measure.id), review["call_id"])
@@ -210,6 +232,7 @@ def _executive_cards(review: dict, answers: list[dict], histories: dict) -> list
             comparisons = rank(comparisons + [c])
         role = roles.get(speaker) or {}
         cards.append({"name": speaker, "role": role.get("role"), "title": role.get("title"), "answers": len(rows),
+                      "guessed": sum(r.get("status") == "guess" for r in rows),
                       "questions_led": len(own), "dodged": sum(x["verdict"] == "deflected" for x in own),
                       "measures": comparisons})
     cards.sort(key=lambda card: -card["answers"])
@@ -257,6 +280,38 @@ def pending_brief(ticker: str) -> dict:
     }
 
 
+def _people(calls: list[dict]) -> dict[str, dict]:
+    """Everyone who answered on any of the company's calls, newest title first, for naming speakers."""
+    people: dict[str, dict] = {}
+    for review in sorted(calls, key=lambda r: r["call_date"], reverse=True):
+        for person in review.get("executives") or []:
+            name = person.get("name")
+            if not name or name == MANAGEMENT:
+                continue
+            row = people.setdefault(name, {"title": person.get("title"), "role": person.get("role"), "calls": 0})
+            row["calls"] += 1
+            row["title"] = row["title"] or person.get("title")
+            row["role"] = row["role"] or person.get("role")
+    return people
+
+
+def _restated(review: dict, earlier: list[dict]) -> dict:
+    """Recompute each person's dodge rate against their earlier calls after labels and best guesses:
+    the earlier calls count only answers whose speaker is known."""
+    def stats(r: dict, confirmed: bool):
+        exchanges = [Exchange.model_validate(speaker_labels.confirmed_only(x) if confirmed else x) for x in r["exchanges"]]
+        return call_stats(r["call_id"], r.get("fiscal_quarter") or "", r["call_date"], exchanges)
+
+    try:
+        rows = compare_with_history(stats(review, False), [stats(r, True) for r in earlier])
+    except Exception:  # noqa: BLE001 - keep the saved figures if a review doesn't fit the schema
+        return review
+    metrics = [row.model_dump() for row in rows if row.executive != MANAGEMENT]
+    top = largest_change([row for row in rows if row.executive != MANAGEMENT])
+    summary = {**review["summary"], "largest_change": top.model_dump() if top else None}
+    return {**review, "exec_metrics": metrics, "summary": summary}
+
+
 def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVIEW_DIR) -> dict:
     ticker = ticker.upper()
     if not TICKER.match(ticker):
@@ -266,6 +321,9 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
         if call_id:
             raise LookupError(call_id)
         return pending_brief(ticker)
+    people = _people(calls)
+    labels = speaker_labels.load(ticker)
+    calls = [speaker_labels.apply(r, labels, people) for r in calls]
     listed = snap.company(ticker)
     review = next((r for r in calls if r["call_id"] == call_id), None) if call_id else calls[-1]
     if review is None:
@@ -277,6 +335,8 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
     periods = sec.reported_periods(raw_facts) if raw_facts else []
     earlier = [r for r in calls if r["call_date"] < review["call_date"]]
     history_counts = [_counts(r, periods) for r in earlier]
+    if review.get("origin") == "sourced" or labels:
+        review = _restated(review, earlier)
 
     histories = _histories(ticker, earlier)
     export = real_voice(review["call_id"])
@@ -284,22 +344,27 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
     for exchange in review["exchanges"]:
         speaker, values, sources, audio_url, voice_history = _measure(ticker, review, exchange, export)
         measures = _comparisons(values, sources, speaker, histories, voice_history)
-        answers.append({"speaker": speaker, "values": values, "sources": sources, "voice_history": voice_history})
+        status, note = speaker_labels.status(exchange.get("answer_turns") or [], speaker)
+        answers.append({"speaker": speaker, "values": values, "sources": sources, "voice_history": voice_history,
+                        "status": status})
         voice_z = max((abs(c["z"]) for c in measures if c["group"] == "voice" and c["z"] is not None
                        and BY_ID[c["metric"]].headline), default=0.0)
-        exchanges.append({**exchange, "speaker": speaker, "audio_url": audio_url, "measures": measures,
+        exchanges.append({**exchange, "speaker": speaker, "speaker_status": status, "speaker_note": note,
+                          "audio_url": audio_url, "measures": measures,
                           "listen_score": round(VERDICT_WEIGHT.get(exchange["verdict"], 0) + 0.6 * voice_z, 3)})
 
     top = []
     for x in exchanges:
         for c in x["measures"]:
             if c["z"] is not None and c["flag"] in ("unusual", "notable") and BY_ID[c["metric"]].headline:
-                top.append({**c, "exchange_id": x["exchange_id"], "order": x["order"], "speaker": x["speaker"]})
+                top.append({**c, "exchange_id": x["exchange_id"], "order": x["order"], "speaker": x["speaker"],
+                            "speaker_status": x["speaker_status"]})
     top.sort(key=lambda c: -abs(c["z"]))
 
     listen = sorted(exchanges, key=lambda x: (-x["listen_score"], x["order"]))[:3]
     open_questions = [{"exchange_id": x["exchange_id"], "order": x["order"], "analyst": x.get("analyst"), "firm": x.get("firm"),
-                       "speaker": x["speaker"], "question": sub["question"], "topics": x.get("topics") or []}
+                       "speaker": x["speaker"], "speaker_status": x["speaker_status"], "question": sub["question"],
+                       "topics": x.get("topics") or []}
                       for x in exchanges for sub in (x.get("sub_questions") or []) if sub.get("verdict") == "deflected"][:6]
     guidance, takeaways, guidance_source = _guidance(review)
     voice_sources = {a["sources"]["voice"] for a in answers}
@@ -325,6 +390,7 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
         "summary": review["summary"],
         "history": history_counts,
         "executives": review.get("executives") or [],
+        "people": sorted(({"name": n, **p} for n, p in people.items()), key=lambda p: (-p["calls"], p["name"])),
         "warnings": review.get("warnings") or [],
         "scorer": {"methods": (review.get("provenance") or {}).get("scorer_methods") or {},
                    "model": (review.get("provenance") or {}).get("model")},

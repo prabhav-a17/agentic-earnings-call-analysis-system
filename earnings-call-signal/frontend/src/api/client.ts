@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AnalysisJob, Brief, BriefStatus, CallIndexEntry, CallReview, CompanyHit, Evaluation, Job, NotesReply, PendingBrief, Status } from "./types";
 
 /** Distinguishes "the local server isn't running" from an error the server reported. */
@@ -195,6 +195,37 @@ export function useStartAnalysis(ticker: string) {
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new ApiError(body?.detail || `The server answered ${response.status}.`, response.status, false);
       return body as AnalysisJob;
+    },
+  });
+}
+
+/** Name the speaker of one answer turn (name null removes the label). The page refetches afterwards. */
+export function useLabelSpeaker(ticker: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (label: { call_id: string; exchange_id: string; turn: number; name: string | null }) => {
+      let response: Response;
+      try {
+        response = await fetch(`/api/brief/${encodeURIComponent(ticker)}/speakers`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(label),
+        });
+      } catch {
+        throw new ApiError("Can't reach the local server at 127.0.0.1:8000.", null, true);
+      }
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        const detail = body?.detail;
+        throw new ApiError(typeof detail === "string" ? detail : `The server answered ${response.status}.`, response.status, false);
+      }
+      return body as { ok: boolean; name: string | null };
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["brief", ticker] }),
+        queryClient.invalidateQueries({ queryKey: ["notes", ticker] }),
+      ]);
     },
   });
 }

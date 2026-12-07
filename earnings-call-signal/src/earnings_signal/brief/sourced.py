@@ -78,8 +78,11 @@ class Span:
     firm: str | None = None
     handoff: str | None = None  # spoken first name of the executive handed this turn, if any
     speaker: str | None = None
-    how: str | None = None  # how the speaker was named: "hand-off", "voice", "addressed + voice"
+    how: str | None = None  # how the speaker was named (``speakers.CONFIRMED`` or ``speakers.GUESSES``)
+    note: str | None = None  # the evidence, in words, for the page
+    handoff_text: str | None = None  # the sentence that handed this turn over
     addressed_to: str | None = None  # the executive the analyst's question named, if one
+    voice_pick: str | None = None  # whom the voice sounds like, when it clearly matches one person
 
     @property
     def text(self) -> str:
@@ -321,7 +324,7 @@ def qa_spans(rows: list[dict], roster=None, chapters: list[dict] | None = None) 
             current.sentences.append(sentence)
             if target:
                 # The hand-off sentence ends this speaker's turn; the next sentence is the target's.
-                current = Span("executive", [], handoff=target)
+                current = Span("executive", [], handoff=target, handoff_text=sentence.text)
                 spans.append(current)
     spans = [s for s in spans if s.sentences]
     if end < len(stream):

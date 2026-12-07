@@ -570,6 +570,8 @@ Answer clips play when the standardized recordings (`*_16000hz_mono.wav`) are in
 (or set `BRIEF_AUDIO_DIR`). API: `GET /api/brief/companies?q=`, `GET /api/brief/{ticker}?call_id=`,
 `GET /api/brief/{ticker}/notes?scope=answer:<exchange_id>|executive:<name>`, `GET /api/brief/audio/{call_id}/{exchange_id}`,
 `POST /api/brief/{ticker}/analyze?max_calls=4` and `GET /api/brief/{ticker}/analyze` (progress).
+`POST /api/brief/{ticker}/speakers` with `{"call_id", "exchange_id", "turn", "name"}` names the speaker of one
+answer turn on a podcast-sourced call (`"name": null` removes the label).
 
 ### Analyze any company
 
@@ -577,7 +579,7 @@ The Analyze button (or the same steps by hand) runs, on this computer:
 
 1. **Find** - Rahil's sourcing agent (`scripts/source_earnings_calls.py TICKER:Name --max-calls 4 --transcribe-all`) searches Apple Podcasts for public earnings-call replay feeds, downloads the newest calls and transcribes them with local Whisper;
 2. **Label** - the Q&A labeling agent (`scripts/label_qa_speakers.py --ticker TICKER --all-calls`) finds where the Q&A starts and tags operator, analyst and executive lines;
-3. **Judge** - `brief.analyze` re-cuts the Q&A at sentence level (Whisper rows ignore speaker changes), takes analyst names and firms from the operator's introductions and the publisher's episode notes, names the executive answering from hand-offs and voice pitch, and scores every exchange with the same Qwen judge and quote check as the transcript library;
+3. **Judge** - `brief.analyze` re-cuts the Q&A at sentence level (Whisper rows ignore speaker changes), takes analyst names and firms from the operator's introductions and the publisher's episode notes, names the executive answering (see "Who is speaking" below), and scores every exchange with the same Qwen judge and quote check as the transcript library;
 4. **Measure** - voice measures per answer from the recording (the audio pipeline's acoustic code plus Rahil's measures), history from the company's earlier sourced calls, and the stock's move from daily closing prices.
 
 Before the first run: `pip install -e ".[transcription]"`, `python scripts/download_whisper_model.py`
@@ -591,13 +593,30 @@ has a call, the library's version is shown instead of the podcast one.
 How well the podcast path matches published transcripts (`python scripts/validate_sourced_calls.py --ticker NVDA`,
 five NVIDIA calls FY2026 Q3 - FY2027 Q3 against the transcript library): 43 of 44 exchanges found (median
 answer word overlap 0.92), all 43 firms right, analyst names right on 42 (the other is a Whisper spelling of
-an analyst the publisher didn't list), and executives named on 36 of 45 answers (79% of answer words), all 36
-right; the 9 left as "Management" are mostly on the one call without a recording on this machine. Speaker
-naming relies on hand-offs and voice pitch, so two executives with similar voices stay "Management" unless a
-hand-off names them. Voice names must also agree with whom analysts addressed by name across the company's
-calls, or they are withdrawn: on NVIDIA they agreed 5 of 5 times; on Microsoft (five calls, FY2026 Q1 -
-FY2027 Q1) only 2 of 5, because Satya Nadella's pitch in the Q&A is far above his prepared remarks, so
-Microsoft's answers are labeled "Management" except where a hand-off names the speaker.
+an analyst the publisher didn't list). In that run, before names were split into certain names and best
+guesses, 36 of 45 answers got a name (79% of answer words), all 36 right; the 9 left as "Management" are
+mostly on the one call without a recording on this machine. The script now reports the two tiers separately.
+
+**Who is speaking.** A podcast recording doesn't say who is talking, so each answer gets one of three labels:
+
+1. *Named* (certain): someone says the name. A hand-off ("I'll turn it over to Colette", "Harvey, anything to
+   add?") names whoever speaks next, and an executive who introduces themselves ("This is Colette.") names
+   themselves.
+2. *Best guess* (marked "best guess" on the page, with the reason on hover): nothing states it, but something
+   points to one person. In order: the analyst addressed that executive by name and this is the first answer;
+   the voice's pitch clearly matches that executive's samples from the company's calls; or only one executive
+   is listed for the call. Pitch is used only when, across the company's calls, pitch matches agree with whom
+   analysts addressed by name: on NVIDIA they agreed 5 of 5 times; on Microsoft (five calls, FY2026 Q1 -
+   FY2027 Q1) only 2 of 5, because Satya Nadella's pitch in the Q&A is far above his prepared remarks.
+3. *Management*: nothing points to anyone.
+
+On a podcast-sourced call, "Who is this?" next to any answer's speaker lets the reader pick the person (or type a
+name, or say "not sure"). Labels are saved in `data/processed/brief_speakers/<TICKER>.json` and count as
+certain names. Only certain names build a person's usual: a best-guess answer is compared with the guessed
+person's usual from answers known to be theirs, and voices of answers left as "Management" aren't compared
+with anything. Voice samples for pitch matching likewise come only from named stretches (the episode's chapter
+markers for the prepared remarks, hand-offs, introductions and labels), so analyzing a company again after
+labeling some answers can improve its guesses.
 
 To redo the judging and measuring for a company already downloaded (after a code update, or to re-judge with
 Qwen), without downloading or transcribing again: `python scripts/build_sourced_briefs.py --ticker MSFT`.

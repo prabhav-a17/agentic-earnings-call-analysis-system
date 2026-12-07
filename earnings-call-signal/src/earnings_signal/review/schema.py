@@ -21,6 +21,11 @@ class Turn(BaseModel):
     role: str
     title: str | None = None
     text: str = Field(min_length=1)
+    # How the speaker's name is known: None for a published transcript (it names every speaker);
+    # "hand-off" / "introduced" (stated in the call) or "addressed" / "voice" / "only executive"
+    # (a best guess) for a podcast-sourced call; "user" once someone labels it on the page.
+    speaker_basis: str | None = None
+    speaker_note: str | None = None
 
 
 class Evidence(BaseModel):

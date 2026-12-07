@@ -8,9 +8,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from earnings_signal.brief import jobs
+from earnings_signal.brief import labels as speaker_labels
 from earnings_signal.brief.measures import real_voice
 
 from earnings_signal.brief.builder import TICKER, build_brief, search
@@ -57,6 +59,33 @@ def _brief(ticker: str, call_id: str | None) -> dict:
 @router.get("/api/brief/{ticker}")
 def brief(ticker: str, call_id: str | None = None):
     return _brief(ticker, call_id)
+
+
+class SpeakerLabel(BaseModel):
+    call_id: str = Field(max_length=120)
+    exchange_id: str = Field(max_length=160)
+    turn: int = Field(ge=0, le=200)
+    name: str | None = Field(default=None, max_length=200)  # None removes the label
+
+
+@router.post("/api/brief/{ticker}/speakers")
+def label_speaker(ticker: str, body: SpeakerLabel):
+    """Name the speaker of one answer turn (or, with no name, remove the label)."""
+    data = _brief(ticker, body.call_id)
+    if data.get("call", {}).get("origin") != "sourced":
+        raise HTTPException(400, "This call's transcript already names every speaker.")
+    exchange = next((x for x in data["exchanges"] if x["exchange_id"] == body.exchange_id), None)
+    if exchange is None or body.turn >= len(exchange.get("answer_turns") or []):
+        raise HTTPException(404, "unknown answer")
+    try:
+        name = speaker_labels.clean_name(body.name)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if name is not None:
+        name = speaker_labels.canonical(name, [p["name"] for p in data.get("people") or []])
+    text = exchange["answer_turns"][body.turn]["text"]
+    speaker_labels.save(ticker.upper(), body.call_id, body.exchange_id, body.turn, text, name)
+    return {"ok": True, "name": name}
 
 
 @router.get("/api/brief/{ticker}/notes")

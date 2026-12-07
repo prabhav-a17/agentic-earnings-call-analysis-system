@@ -1,23 +1,17 @@
-"""Work out which executive gives each answer in a podcast-sourced (Whisper) call.
+"""Work out which executive gives each answer in a podcast-sourced (Whisper) call, in three tiers.
 
-Whisper gives words and times but no speaker names. Names come only from places that state them:
+1. Named (certain): someone states the name. A hand-off in the call ("I'll turn it over to
+   Colette", "Harvey, anything to add?") names whoever speaks next, and an executive who introduces
+   themselves ("This is Colette") names themselves. A name a person types in on the page counts too.
+2. Best guess (shown as a guess): no one states it, but something points to one person. In order:
+   the analyst addressed that executive by name ("Satya, ...") and this is the first answer; the
+   voice's pitch matches that executive's samples from the company's calls (only when, across the
+   company, voice picks agree with whom analysts addressed); or only one executive is on the call.
+3. "Management": nothing points to anyone.
 
-1. the episode's chapter markers for the prepared remarks ("2:10 Colette Kress, EVP and CFO");
-2. hand-offs in the prepared remarks ("I'll turn the call over to Colette"), which name whoever
-   speaks next until the following hand-off;
-3. hand-offs inside answers ("Harvey, anything to add?").
-
-Each named stretch is a voice sample. The company's samples are pooled across its sourced calls,
-and an unnamed answer is matched on the speaker's typical voice pitch (median fundamental
-frequency over the answer): it takes a name only when that person's pitch is close (within
-``NEAR`` semitones) and every other executive on the call is clearly further away (``GAP``
-semitones more). Pitch separates voices that differ a lot (most often a man and a woman); two
-executives with similar voices stay "Management" unless a hand-off names them. When the analyst
-addresses one executive by name and the voice does not contradict it, that executive is used.
-Across a company's calls, voice names must also agree with whom analysts addressed by name
-(``voice_check``); if they don't, they are withdrawn and those answers stay "Management".
-Nothing is guessed: on the NVIDIA calls checked against FactSet transcripts every name given was
-right (see ``scripts/validate_sourced_calls.py``).
+Voice samples come only from named stretches: the episode's chapter markers for the prepared
+remarks, hand-offs in the prepared remarks, and named Q&A answers. A best guess never feeds a
+person's samples or their usual on the page.
 """
 
 from __future__ import annotations
@@ -37,7 +31,12 @@ MAX_CHUNKS = 30
 MIN_SAMPLES = 3
 NEAR = 4.0  # semitones: an answer's pitch must be this close to the person's samples
 GAP = 1.5  # semitones: and every other candidate this much further away
-MIN_CHECKS, MIN_AGREEMENT = 3, 0.75  # voice names are kept only if they agree with whom analysts addressed
+MIN_CHECKS, MIN_AGREEMENT = 3, 0.75  # voice guesses are used only if they agree with whom analysts addressed
+CONFIRMED = ("transcript", "hand-off", "introduced", "user")
+GUESSES = ("addressed", "voice", "only executive")
+_INTRODUCED = re.compile(r"^(?i:(?:(?:hi|hello|yes|yeah|sure|okay|so|and),?\s+)*(?:this is|it's|it is))\s+"
+                         r"(?P<n>[A-Z][a-z]+)\b(?!['\u2019]s)(?!\s+(?:a|an|the|our|very|really|not|just|is|was)\b)"
+                         r"|^(?P<m>[A-Z][a-z]+)\s+here\b(?!['\u2019]s)")
 _DIRECTED = re.compile(r"(?:^|[.?!]\s+|\b(?:for|to|ask)\s+)(?P<n>[A-Z][a-z]+)(?:,|\s+(?:I|if|can|could|would|maybe))")
 
 
@@ -115,17 +114,48 @@ def prepared_samples(prepared: list[Sentence], roster, chapter_windows: list[tup
     return samples
 
 
+def introduced(span: Span, roster) -> tuple[str, str] | None:
+    """(name, sentence) when an executive names themselves in the first two sentences of their turn
+    ("This is Colette." / "Thanks for the question. Jensen here.")."""
+    for sentence in span.sentences[:2]:
+        match = _INTRODUCED.match(sentence.text.strip())
+        name = roster.executive(match.group("n") or match.group("m")) if match else None
+        if name:
+            return name, sentence.text.strip()
+    return None
+
+
 def call_samples(spans: list[Span], prepared_rows: list[dict], audio_path: Path | None, roster,
-                 chapter_windows: list[tuple[float, float, str]] = ()) -> dict[str, list[float]]:
-    """Pitch samples (Hz, one per 20-second chunk) for every executive whose speech this call names."""
+                 chapter_windows: list[tuple[float, float, str]] = (),
+                 labeled: dict[str, str] | None = None) -> dict[str, list[float]]:
+    """Name the turns whose speaker is stated, then take pitch samples (Hz, one per 20-second chunk)
+    for every executive whose speech this call names.
+
+    ``labeled``: {start of a turn's text: name} typed in on the page; a label beats everything else."""
     for span in spans:
-        if span.kind == "executive":
-            span.speaker = (roster.executive(span.handoff) if span.handoff else None) or MANAGEMENT
+        if span.kind != "executive":
+            continue
+        user = next((name for start, name in (labeled or {}).items() if start and span.text.startswith(start)), None)
+        handed = roster.executive(span.handoff) if span.handoff else None
+        self_named = None if handed else introduced(span, roster)
+        if user:
+            span.speaker = MANAGEMENT if user == MANAGEMENT else roster.executive(user) or user
+            span.how = "user"
+            span.note = "Marked as unknown on this page" if user == MANAGEMENT else "Labeled on this page"
+        elif handed:
+            span.speaker, span.how = handed, "hand-off"
+            span.note = f'Named when the turn was handed over: "{(span.handoff_text or "").strip()[:140]}"'
+        elif self_named:
+            span.speaker, span.how = self_named[0], "introduced"
+            span.note = f'Introduced themselves: "{self_named[1][:140]}"'
+        else:
+            span.speaker, span.how, span.note = MANAGEMENT, None, None
     if not audio_path or not Path(audio_path).is_file():
         return {}
     prepared = sentences([dict(row, role="prepared") for row in prepared_rows])
     stretches = prepared_samples(prepared, roster, list(chapter_windows))
-    stretches += [(s.start, s.end, s.speaker, "hand-off") for s in spans if s.kind == "executive" and s.speaker != MANAGEMENT]
+    stretches += [(s.start, s.end, s.speaker, s.how) for s in spans
+                  if s.kind == "executive" and s.how in CONFIRMED and s.speaker != MANAGEMENT]
     recording = Recording(Path(audio_path))
     out: dict[str, list[float]] = defaultdict(list)
     for start, end, name, _ in stretches:
@@ -151,25 +181,16 @@ def call_candidates(order: list[str], index: int, samples: dict[str, dict[str, l
 
 
 def voice_check(spans: list[Span]) -> dict:
-    """Do the voice-named answers agree with whom the analyst's question addressed by name?
+    """Do voice picks agree with whom the analyst's question addressed by name?
 
-    An addressed executive usually answers first, so on a company where voice naming works the two
-    mostly agree (NVIDIA: see the README). When they disagree, pitch is not telling these executives
-    apart on this company's recordings (their voices may sound different in the Q&A than in the
-    prepared remarks), and voice names are withdrawn."""
-    checks = [(s.addressed_to, s.speaker) for s in spans if s.kind == "executive" and s.how == "voice" and s.addressed_to]
+    An addressed executive usually answers first, so on a company where pitch tells the executives
+    apart the two mostly agree (NVIDIA: 5 of 5). When they disagree (Microsoft: 2 of 5, because
+    Satya Nadella's pitch in the Q&A is far above his prepared remarks), voice is not used even as
+    a guess."""
+    checks = [(s.addressed_to, s.voice_pick) for s in spans if s.kind == "executive" and s.voice_pick and s.addressed_to]
     agree = sum(a == b for a, b in checks)
     trusted = len(checks) < MIN_CHECKS or agree / len(checks) >= MIN_AGREEMENT
     return {"checked": len(checks), "agreed": agree, "trusted": trusted}
-
-
-def withdraw_voice_names(spans: list[Span]) -> int:
-    count = 0
-    for span in spans:
-        if span.kind == "executive" and span.how in ("voice", "addressed + voice"):
-            span.speaker, span.how = MANAGEMENT, None
-            count += 1
-    return count
 
 
 def directed_to(question: str, roster) -> str | None:
@@ -181,17 +202,17 @@ def directed_to(question: str, roster) -> str | None:
 
 def name_executives(spans: list[Span], audio_path: Path | None, roster, profiles: dict[str, list[float]],
                     candidates: list[str] | None = None) -> dict:
-    """Name every executive span still called "Management" (after ``call_samples``).
+    """Collect the evidence for every turn not yet named (after ``call_samples``): whom the analyst
+    addressed, and whom the voice clearly matches. ``finalize_names`` turns it into best guesses.
 
     ``profiles``: pitch samples per executive, pooled over the company's calls. ``candidates``: the
     executives listed for this call, when the episode lists them (otherwise everyone in ``profiles``)."""
     centre = {name: float(np.median(v)) for name, v in profiles.items() if len(v) >= MIN_SAMPLES}
     allowed = set(candidates or centre)
     centre = {n: f for n, f in centre.items() if n in allowed}
-    everyone_heard = allowed <= set(centre)  # voice alone may name someone only if every candidate has samples
+    everyone_heard = allowed <= set(centre)  # a voice pick needs samples for every candidate
     recording = Recording(Path(audio_path)) if audio_path and Path(audio_path).is_file() else None
-    method, question = {}, ""
-    answers = [s for s in spans if s.kind == "executive"]
+    question = ""
     for span in spans:
         if span.kind == "analyst":
             question = span.text
@@ -199,25 +220,40 @@ def name_executives(spans: list[Span], audio_path: Path | None, roster, profiles
         if span.kind != "executive":
             question = ""
             continue
-        directed = directed_to(question, roster)
-        span.addressed_to = directed
-        if span.speaker != MANAGEMENT:
-            method[id(span)] = span.how = "hand-off"
-            question = ""
+        span.addressed_to = directed_to(question, roster)
+        question = ""  # only the first answer after a question can be the person it addresses
+        if span.how in CONFIRMED:
             continue
         pitches = [p for a, b in _chunks(span.start, span.end) if recording and (p := recording.pitch(a, b))]
-        if pitches and centre:
+        if pitches and centre and everyone_heard:
             f0 = float(np.median(pitches))
             scores = sorted((semitones(f0, c), n) for n, c in centre.items())
-            near = [n for d, n in scores if d <= NEAR]
             best, name = scores[0]
-            clear = best <= NEAR and (len(scores) == 1 or scores[1][0] - best >= GAP)
-            if clear and everyone_heard and (len(scores) > 1 or directed in (None, name)):
-                span.speaker, method[id(span)] = name, "voice"
-            elif directed and directed in near:
-                span.speaker, method[id(span)] = directed, "addressed + voice"
-            span.how = method.get(id(span))
-        question = ""  # only the first answer after a question can be the person it addresses
-    return {"answers": len(answers), "named": sum(1 for s in answers if s.speaker != MANAGEMENT),
-            "by_method": {m: sum(1 for v in method.values() if v == m) for m in ("hand-off", "voice", "addressed + voice")},
-            "pitch_profiles": {n: round(c) for n, c in centre.items()}}
+            if best <= NEAR and (len(scores) == 1 or scores[1][0] - best >= GAP):
+                span.voice_pick = name
+    return {"pitch_profiles": {n: round(c) for n, c in centre.items()}}
+
+
+def finalize_names(spans: list[Span], candidates: list[str], voice_trusted: bool) -> dict:
+    """Give every turn not named in the call a best guess, or "Management" when nothing points to anyone."""
+    for span in spans:
+        if span.kind != "executive" or span.how in CONFIRMED:
+            continue
+        if span.addressed_to:
+            first = span.addressed_to.split()[0]
+            span.speaker, span.how = span.addressed_to, "addressed"
+            span.note = f"Best guess: the analyst addressed {first} by name and this is the first answer"
+        elif voice_trusted and span.voice_pick:
+            span.speaker, span.how = span.voice_pick, "voice"
+            span.note = f"Best guess: the voice's pitch matches {span.voice_pick} on this company's calls"
+        elif len(candidates) == 1:
+            span.speaker, span.how = candidates[0], "only executive"
+            span.note = "Best guess: the only executive known to be on this call"
+        else:
+            span.speaker, span.how, span.note = MANAGEMENT, None, None
+    answers = [s for s in spans if s.kind == "executive"]
+    return {"answers": len(answers),
+            "named": sum(1 for s in answers if s.how in CONFIRMED and s.speaker != MANAGEMENT),
+            "guessed": sum(1 for s in answers if s.how in GUESSES),
+            "unknown": sum(1 for s in answers if s.speaker == MANAGEMENT),
+            "by_method": {m: sum(1 for s in answers if s.how == m) for m in CONFIRMED + GUESSES}}

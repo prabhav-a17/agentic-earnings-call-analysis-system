@@ -4,11 +4,18 @@ import type { Evidence, Exchange, Turn } from "../api/types";
 import { modelLabel, TOPIC_LABEL, TYPE_LABEL, VERDICT_LABEL, wordCount } from "../format";
 import { easeOut, snappy } from "../motion/presets";
 import { VerdictChip, VerdictDot } from "./primitives";
+import SpeakerName, { type Person, shownFor } from "./SpeakerName";
+
+/** Lets the reader name who is speaking on a podcast-sourced call. */
+export interface Labeler {
+  people: Person[];
+  save: (turns: number[], name: string | null) => Promise<unknown>;
+}
 
 const ACCENT = { answered: "bg-answered", partial: "bg-partial", deflected: "bg-deflected" };
 
 /** One answer turn with its verified evidence spans highlighted in place. */
-function HighlightedTurn({ turn, index, evidence }: { turn: Turn; index: number; evidence: Evidence[] }) {
+function HighlightedTurn({ turn, index, evidence, labeler }: { turn: Turn; index: number; evidence: Evidence[]; labeler?: Labeler }) {
   const spans = evidence
     .filter((e) => e.verified && e.part_index === index && e.char_start != null && e.char_end != null)
     .sort((a, b) => (a.char_start ?? 0) - (b.char_start ?? 0));
@@ -25,8 +32,16 @@ function HighlightedTurn({ turn, index, evidence }: { turn: Turn; index: number;
   pieces.push({ text: turn.text.slice(cursor), mark: false });
   return (
     <p className="text-[15px] leading-[1.65] text-ink">
-      <span className="font-semibold">{turn.speaker}</span>
-      {turn.title ? <span className="text-ink-2"> ({turn.title})</span> : null}
+      <SpeakerName
+        name={turn.speaker}
+        title={turn.title}
+        shown={shownFor(turn.speaker, turn.speaker_basis)}
+        note={turn.speaker_note}
+        people={labeler?.people ?? []}
+        editable={Boolean(labeler)}
+        labeled={turn.speaker_basis === "user"}
+        onPick={labeler ? (name) => labeler.save([index], name) : undefined}
+      />
       <span className="text-ink-2">: </span>
       {pieces.map((piece, i) =>
         piece.mark ? (
@@ -66,18 +81,32 @@ export default function ExchangeCard({
   expanded,
   onToggle,
   extra,
+  labeler,
 }: {
   exchange: Exchange;
   roles: Record<string, string | null>;
   expanded: boolean;
   onToggle: () => void;
   extra?: React.ReactNode;
+  labeler?: Labeler;
 }) {
   const panelId = useId();
   const x = exchange;
   const firstVerified = x.evidence.find((e) => e.verified);
-  const speakerFor = (e: Evidence) => (e.part_index != null ? x.answer_turns[e.part_index]?.speaker : undefined);
-  const executives = x.executives.map((name) => (roles[name] ? `${name} (${roles[name]})` : name)).join(" and ");
+  const speakerFor = (e: Evidence) => {
+    const turn = e.part_index != null ? x.answer_turns[e.part_index] : undefined;
+    if (!turn) return undefined;
+    const shown = shownFor(turn.speaker, turn.speaker_basis);
+    return shown === "unknown" ? "Management" : shown === "guess" ? `${turn.speaker} (best guess)` : turn.speaker;
+  };
+  // Each person who answered, with how their name is known (the least certain of their turns).
+  const rank = { unknown: 0, guess: 1, user: 2, named: 3, transcript: 4 } as const;
+  const speakers = x.executives.map((name) => {
+    const turns = x.answer_turns.map((t, i) => ({ t, i })).filter(({ t }) => t.speaker === name);
+    const shown = turns.map(({ t }) => shownFor(t.speaker, t.speaker_basis)).sort((a, b) => rank[a] - rank[b])[0] ?? "transcript";
+    const noted = turns.find(({ t }) => shownFor(t.speaker, t.speaker_basis) === shown)?.t;
+    return { name, shown, note: noted?.speaker_note, labeled: turns.some(({ t }) => t.speaker_basis === "user"), turns: turns.map(({ i }) => i) };
+  });
   const answerWords = x.answer_turns.reduce((n, t) => n + wordCount(t.text), 0);
 
   return (
@@ -85,9 +114,12 @@ export default function ExchangeCard({
       layout
       id={x.exchange_id}
       transition={snappy}
-      className="relative scroll-mt-32 overflow-hidden rounded-[var(--radius-card)] border border-hairline/60 bg-surface"
+      className="relative scroll-mt-32 rounded-[var(--radius-card)] border border-hairline/60 bg-surface"
     >
-      <span aria-hidden className={`absolute inset-y-0 left-0 w-1 ${ACCENT[x.verdict]}`} />
+      {/* the card itself doesn't clip, so the "Who is this?" panel can open past its edge */}
+      <span aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+        <span className={`absolute inset-y-0 left-0 w-1 ${ACCENT[x.verdict]}`} />
+      </span>
       <div className="px-6 pb-6 pt-5 sm:px-8">
         <motion.div layout="position" className="flex items-start justify-between gap-4">
           <p className="text-[14px] text-ink-2">
@@ -95,7 +127,23 @@ export default function ExchangeCard({
             <span className="font-semibold text-ink">{x.analyst ?? "An analyst"}</span>
             {x.firm ? <span> ({x.firm})</span> : null}
             <span> asked </span>
-            <span className="font-medium text-ink">{executives || "management"}</span>
+            {speakers.length === 0 && <span className="font-medium text-ink">management</span>}
+            {speakers.map((s, i) => (
+              <Fragment key={s.name}>
+                {i > 0 && <span> and </span>}
+                <SpeakerName
+                  name={s.name}
+                  title={roles[s.name]}
+                  shown={s.shown}
+                  note={s.note}
+                  people={labeler?.people ?? []}
+                  editable={Boolean(labeler)}
+                  labeled={s.labeled}
+                  onPick={labeler ? (name) => labeler.save(s.turns, name) : undefined}
+                  size="sm"
+                />
+              </Fragment>
+            ))}
           </p>
           <div className="flex shrink-0 items-center gap-2">
             {x.scorer.method === "rules_fallback" && (
@@ -176,7 +224,7 @@ export default function ExchangeCard({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1, transition: { duration: 0.3, ease: easeOut, delay: 0.05 } }}
             exit={{ opacity: 0, transition: { duration: 0.15 } }}
-            className="border-t border-hairline/60 bg-canvas/60 px-6 pb-7 pt-6 sm:px-8"
+            className="rounded-b-[var(--radius-card)] border-t border-hairline/60 bg-canvas/60 px-6 pb-7 pt-6 sm:px-8"
           >
             <Label>The analyst's full question</Label>
             <p className="mt-2 text-[15px] leading-[1.65] text-ink">{x.question}</p>
@@ -184,7 +232,7 @@ export default function ExchangeCard({
               <Label>Management's full answer (the proof is highlighted)</Label>
               <div className="mt-2 space-y-3">
                 {x.answer_turns.map((turn, i) => (
-                  <HighlightedTurn key={i} turn={turn} index={i} evidence={x.evidence} />
+                  <HighlightedTurn key={i} turn={turn} index={i} evidence={x.evidence} labeler={labeler} />
                 ))}
               </div>
             </div>

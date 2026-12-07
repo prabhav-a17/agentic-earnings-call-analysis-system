@@ -1,10 +1,11 @@
 import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ApiError, useBrief, useNotes } from "../api/client";
+import { ApiError, useBrief, useLabelSpeaker, useNotes } from "../api/client";
 import type { Brief, BriefExchange, Verdict } from "../api/types";
 import { QuestionDots, scrollToId, TopicBars, VerdictLegend } from "../components/Charts";
-import ExchangeCard from "../components/ExchangeCard";
+import ExchangeCard, { type Labeler } from "../components/ExchangeCard";
+import { speakerText } from "../components/SpeakerName";
 import LocalNav from "../components/LocalNav";
 import MeasureList from "../components/MeasureList";
 import Financials from "../components/Financials";
@@ -156,8 +157,18 @@ function Notices({ brief }: { brief: Brief }) {
   if (brief.data.voice === "none")
     notes.push("This call's recording hasn't been measured, so voice measures (pace, pauses, pitch, loudness) aren't shown.");
   else if (brief.data.voice === "mixed") notes.push("Some answers have no voice measures because their part of the recording couldn't be measured.");
-  if (brief.exchanges.some((x) => x.speaker === "Management"))
-    notes.push("Answers labeled “Management” are ones where we couldn't tell which executive was speaking, so they aren't compared with one person's usual.");
+  const guessed = brief.exchanges.filter((x) => x.speaker_status === "guess").length;
+  const unknown = brief.exchanges.filter((x) => x.speaker_status === "unknown" || x.speaker === "Management").length;
+  if (guessed || unknown) {
+    const parts = [
+      guessed ? `${plural(guessed, "answer's speaker is a best guess", "answers' speakers are best guesses")} (marked “best guess”)` : null,
+      unknown ? `${plural(unknown, "answer", "answers")} couldn't be matched to anyone (shown as “Management”, not compared with one person's usual)` : null,
+    ].filter(Boolean);
+    notes.push(
+      `Speakers are named for certain only when someone says the name on the call. ${parts.join("; ")}.` +
+        (brief.call.origin === "sourced" ? " Click “Who is this?” on an answer to name the speaker yourself; the page then compares it with that person's usual." : ""),
+    );
+  }
   if (brief.scorer.methods.rules_fallback && !notes.some((n) => n.includes("keyword rules")))
     notes.push(`${plural(brief.scorer.methods.rules_fallback, "question was", "questions were")} judged by simple keyword rules because the AI model wasn't running.`);
   if (!notes.length) return null;
@@ -272,7 +283,11 @@ function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => 
           label="Biggest change vs usual"
           figure={top ? top.value_text : null}
           title={top ? topNote ?? top.name : "Nothing stood out"}
-          detail={top ? `${top.meaning} ${top.name} on question #${top.order} (${top.speaker}); their usual is ${top.usual_text}.` : "Every answer stayed within the executive's usual range."}
+          detail={
+            top
+              ? `${top.meaning} ${top.name} on question #${top.order} (${speakerText(top.speaker, top.speaker_status)}); their usual is ${top.usual_text}.`
+              : "Every answer stayed within the executive's usual range."
+          }
           action={top ? "Open that answer" : undefined}
           onAction={() => top && onJump(top.exchange_id)}
         />
@@ -368,7 +383,7 @@ function StartCard({ brief, x, rank, onJump }: { brief: Brief; x: BriefExchange;
       </div>
       <p className="mt-4 text-[13px] text-ink-2">
         #{x.order} {"·"} {x.analyst ?? "An analyst"}
-        {x.firm ? ` (${x.firm})` : ""} asked {x.speaker}
+        {x.firm ? ` (${x.firm})` : ""} asked {speakerText(x.speaker, x.speaker_status)}
       </p>
       <p className="mt-1.5 text-[17px] font-medium leading-[1.4] tracking-[-0.015em]">{shorten(x.sub_questions[0]?.question ?? x.question, 150)}</p>
       {lead && (
@@ -423,6 +438,18 @@ const ORDER: Verdict[] = ["deflected", "partial", "answered"];
 
 function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null; setOpen: (id: string | null) => void }) {
   const roles = useMemo(() => Object.fromEntries(brief.executives.map((e) => [e.name, e.role])), [brief]);
+  const label = useLabelSpeaker(brief.ticker);
+  const people = brief.people ?? brief.executives.filter((e) => e.name !== "Management");
+  // Only podcast-sourced calls can be labeled: a published transcript already names every speaker.
+  const labelerFor = (x: BriefExchange): Labeler | undefined =>
+    brief.call.origin === "sourced"
+      ? {
+          people,
+          save: async (turns, name) => {
+            for (const turn of turns) await label.mutateAsync({ call_id: brief.call.call_id, exchange_id: x.exchange_id, turn, name });
+          },
+        }
+      : undefined;
   return (
     <Section
       id="questions"
@@ -451,11 +478,18 @@ function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null
                     roles={roles}
                     expanded={open === x.exchange_id}
                     onToggle={() => setOpen(open === x.exchange_id ? null : x.exchange_id)}
+                    labeler={labelerFor(x)}
                     extra={
                       <>
                         {x.audio_url && (
                           <div className="mb-4 flex flex-wrap items-center gap-3 rounded-[16px] bg-[#eef3f9] px-4 py-3">
-                            <span className="text-[13px] font-semibold text-navy">Hear {x.speaker}'s answer</span>
+                            <span className="text-[13px] font-semibold text-navy">
+                              {x.speaker_status === "unknown" || x.speaker === "Management"
+                                ? "Hear the answer"
+                                : x.speaker_status === "guess"
+                                  ? `Hear the answer (best guess: ${x.speaker})`
+                                  : `Hear ${x.speaker}'s answer`}
+                            </span>
                             <audio controls preload="none" src={x.audio_url} className="h-9 min-w-[240px] flex-1" aria-label={`Hear the answer to question ${x.order}`} />
                           </div>
                         )}
@@ -464,7 +498,13 @@ function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null
                           callId={brief.call.call_id}
                           scope={`answer:${x.exchange_id}`}
                           measures={x.measures}
-                          title={`How this answer compared with ${x.speaker}'s usual`}
+                          title={
+                            x.speaker_status === "unknown" || x.speaker === "Management"
+                              ? "How this answer compared with earlier answers we couldn't name"
+                              : x.speaker_status === "guess"
+                                ? `How this answer compared with ${x.speaker}'s usual (if it is ${x.speaker.split(" ")[0]})`
+                                : `How this answer compared with ${x.speaker}'s usual`
+                          }
                           who={x.speaker}
                         />
                       </>
@@ -511,6 +551,14 @@ function People({ brief }: { brief: Brief }) {
                   {card.dodged ? `, dodged ${card.dodged}` : ""}
                 </p>
                 {role && <p className="mt-3 rounded-xl bg-partial-tint/60 px-3 py-2 text-[13px] text-partial-ink">{role}</p>}
+                {card.guessed ? (
+                  <p className="mt-3 rounded-xl bg-fill px-3 py-2 text-[13px] text-ink-2">
+                    {card.guessed === card.answers
+                      ? `Every answer here is a best guess that ${card.name.split(" ")[0]} was speaking.`
+                      : `${card.guessed} of these ${card.answers} answers are best guesses that ${card.name.split(" ")[0]} was speaking.`}{" "}
+                    Their usual counts only answers known to be theirs.
+                  </p>
+                ) : null}
                 <div className="mt-5">
                   <MeasureList
                     ticker={brief.ticker}

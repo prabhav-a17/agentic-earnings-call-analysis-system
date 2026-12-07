@@ -3,12 +3,20 @@
 export type Verdict = "answered" | "partial" | "deflected";
 export type Flag = "none" | "notable" | "unusual" | "insufficient_history";
 
+/** How an answer turn's speaker is known. null: the published transcript names them. */
+export type SpeakerBasis = "transcript" | "hand-off" | "introduced" | "user" | "addressed" | "voice" | "only executive";
+
 export interface Turn {
   speaker: string;
   role: string;
   title: string | null;
   text: string;
+  speaker_basis?: SpeakerBasis | null;
+  speaker_note?: string | null;
 }
+
+/** transcript / named: certain; guess: a best guess; unknown: "Management". */
+export type SpeakerStatus = "transcript" | "named" | "guess" | "unknown";
 
 export interface Evidence {
   quote: string;
@@ -234,6 +242,8 @@ export interface Comparison {
 
 export interface BriefExchange extends Exchange {
   speaker: string;
+  speaker_status?: SpeakerStatus;
+  speaker_note?: string | null;
   audio_url: string | null;
   measures: Comparison[];
   listen_score: number;
@@ -284,6 +294,7 @@ export interface ExecutiveCard {
   role: string | null;
   title: string | null;
   answers: number;
+  guessed?: number;
   questions_led: number;
   dodged: number;
   measures: Comparison[];
@@ -396,12 +407,22 @@ export interface Brief {
   summary: Summary;
   history: BriefCall[];
   executives: { name: string; title: string | null; role: string | null }[];
+  people?: { name: string; title: string | null; role: string | null; calls: number }[];
   warnings: string[];
   scorer: { methods: Record<string, number>; model: string | null };
   exchanges: BriefExchange[];
   listen_first: { exchange_id: string; order: number; score: number }[];
-  top_changes: (Comparison & { exchange_id: string; order: number; speaker: string })[];
-  open_questions: { exchange_id: string; order: number; analyst: string | null; firm: string | null; speaker: string; question: string; topics: string[] }[];
+  top_changes: (Comparison & { exchange_id: string; order: number; speaker: string; speaker_status?: SpeakerStatus })[];
+  open_questions: {
+    exchange_id: string;
+    order: number;
+    analyst: string | null;
+    firm: string | null;
+    speaker: string;
+    speaker_status?: SpeakerStatus;
+    question: string;
+    topics: string[];
+  }[];
   guidance: Guidance[];
   takeaways: Takeaway[];
   executive_cards: ExecutiveCard[];

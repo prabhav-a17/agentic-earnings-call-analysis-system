@@ -18,7 +18,9 @@ from earnings_signal.api.review_app import app
 from earnings_signal.brief import analyze, builder, jobs, measures, prices, sec
 from earnings_signal.brief.people import Roster, chapter_analyst, normalize_firm
 from earnings_signal.brief.sourced import handoff_name, parsed_transcript, qa_spans, sentences
-from earnings_signal.brief.speakers import MANAGEMENT, call_samples, name_executives, semitones, voice_check, withdraw_voice_names
+from earnings_signal.brief import labels as speaker_labels
+from earnings_signal.brief.speakers import (MANAGEMENT, call_samples, finalize_names, introduced, name_executives, semitones,
+                                            voice_check)
 from earnings_signal.review.pairing import pair_exchanges
 
 LABEL = {
@@ -125,15 +127,75 @@ def test_voice_pitch_names_answers_only_when_clear(tmp_path):
     samples = call_samples(spans, _prepared(), audio, roster, [])
     assert set(samples) == {"Dana Whitfield", "Priya Raman"}
     assert semitones(sorted(samples["Dana Whitfield"])[0], 115.0) < 0.5
-    report = name_executives(spans, audio, roster, samples, ["Dana Whitfield", "Priya Raman"])
+    name_executives(spans, audio, roster, samples, ["Dana Whitfield", "Priya Raman"])
+    report = finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
     answers = [s for s in spans if s.kind == "executive"]
-    assert [s.speaker for s in answers] == ["Dana Whitfield", "Priya Raman", "Dana Whitfield"]
-    assert report["by_method"]["hand-off"] == 1 and report["by_method"]["voice"] == 2
-    # A third listed executive with no voice samples: voice alone may not name anyone.
+    # The hand-off is certain; the two voice matches are shown as best guesses.
+    assert [(s.speaker, s.how) for s in answers] == [("Dana Whitfield", "voice"), ("Priya Raman", "hand-off"),
+                                                      ("Dana Whitfield", "voice")]
+    assert report["named"] == 1 and report["guessed"] == 2 and report["unknown"] == 0
+    assert answers[1].note.startswith("Named when the turn was handed over") and answers[0].note.startswith("Best guess")
+    # Voice samples come only from named stretches, never from a guess.
+    assert len(call_samples(spans, _prepared(), audio, roster, [])["Priya Raman"]) == 3
+    # A third listed executive with no voice samples: voice may not guess anyone, and nothing else
+    # points to a person, so those answers stay "Management".
     spans = qa_spans(_rows(), roster, LABEL["chapters"])
     call_samples(spans, _prepared(), audio, roster, [])
     name_executives(spans, audio, roster, samples, ["Dana Whitfield", "Priya Raman", "Sam Ortiz"])
+    finalize_names(spans, ["Dana Whitfield", "Priya Raman", "Sam Ortiz"], voice_trusted=True)
     assert [s.speaker for s in spans if s.kind == "executive"] == [MANAGEMENT, "Priya Raman", MANAGEMENT]
+    # The same, but with voice untrusted for this company and only one executive listed for the call.
+    spans = qa_spans(_rows(), roster, LABEL["chapters"])
+    call_samples(spans, _prepared(), audio, roster, [])
+    name_executives(spans, audio, roster, samples, ["Dana Whitfield"])
+    finalize_names(spans, ["Dana Whitfield"], voice_trusted=False)
+    assert [s.how for s in spans if s.kind == "executive"] == ["only executive", "hand-off", "only executive"]
+
+
+def test_tiers_named_then_guess_then_management():
+    roster = Roster.from_labels([LABEL])
+    rows = _rows_from([
+        ("operator", "Your first question comes from Joseph Moore with Morgan Stanley. Please proceed."),
+        ("analyst", "Thanks. Priya, how should we think about margins next year?"),
+        ("executive", "Thanks for the question, Joe. Gross margin should hold in the low seventies."),
+        ("operator", "Your next question comes from Stacy Rasgon with Bernstein Research. Please proceed."),
+        ("analyst", "Thanks. What is the plan for buybacks this year?"),
+        ("executive", "Thank you, Stacy. This is Dana. We will keep buying back shares every quarter."),
+        ("operator", "Your next question comes from Joseph Moore with Morgan Stanley. Please proceed."),
+        ("analyst", "Can you comment on supply for the rest of the year?"),
+        ("executive", "Supply improves every month and we expect that to continue."),
+    ])
+    spans = qa_spans(rows, roster)
+    call_samples(spans, [], None, roster, [])
+    name_executives(spans, None, roster, {}, ["Dana Whitfield", "Priya Raman"])
+    report = finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
+    answers = [s for s in spans if s.kind == "executive"]
+    assert [(s.speaker, s.how) for s in answers] == [("Priya Raman", "addressed"), ("Dana Whitfield", "introduced"),
+                                                      (MANAGEMENT, None)]
+    assert "addressed Priya by name" in answers[0].note and answers[1].note == 'Introduced themselves: "This is Dana."'
+    assert (report["named"], report["guessed"], report["unknown"]) == (1, 1, 1)
+    # A label typed on the page beats everything, and "Management" there means "I don't know".
+    spans = qa_spans(rows, roster)
+    call_samples(spans, [], None, roster, [], labeled={answers[0].text[:160]: "Dana", answers[2].text[:160]: MANAGEMENT})
+    labeled = [s for s in spans if s.kind == "executive"]
+    assert [(s.speaker, s.how) for s in labeled] == [("Dana Whitfield", "user"), ("Dana Whitfield", "introduced"),
+                                                      (MANAGEMENT, "user")]
+    name_executives(spans, None, roster, {}, ["Dana Whitfield", "Priya Raman"])
+    finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
+    assert labeled[0].speaker == "Dana Whitfield" and labeled[2].speaker == MANAGEMENT
+
+
+def test_self_introductions():
+    roster = Roster.from_labels([LABEL])
+    def first(text):
+        rows = _rows_from([("operator", "Your first question comes from Joseph Moore with Morgan Stanley. Please proceed."),
+                           ("analyst", "What about margins?"), ("executive", text)])
+        return next(s for s in qa_spans(rows, roster) if s.kind == "executive")
+    assert introduced(first("Yeah, this is Priya. Margins hold."), roster) == ("Priya Raman", "Yeah, this is Priya.")
+    assert introduced(first("Thanks, Joe. Dana here. We expect more."), roster)[0] == "Dana Whitfield"
+    assert introduced(first("This is a great question about margins."), roster) is None
+    assert introduced(first("This is Priya's area, but margins hold."), roster) is None
+    assert introduced(first("Okay here's the thing on margins."), roster) is None
 
 
 def test_prices_window_brackets_the_call_and_compares_with_the_market(tmp_path):
@@ -193,14 +255,15 @@ def test_build_company_end_to_end(tmp_path, monkeypatch):
         (processed / f"{call_id}_qa_labels_v1.json").write_text(json.dumps(label))
     summary = analyze.build_company("ACME", None, processed, out, voice, prices=False)
     assert summary["calls"] == 3 and set(summary["exchanges"].values()) == {2}
-    assert set(summary["named_answers"].values()) == {"3/3"} and set(summary["voice_answers"].values()) == {2}
+    assert set(summary["named_answers"].values()) == {"1/3"} and set(summary["guessed_answers"].values()) == {"2/3"}
+    assert set(summary["voice_answers"].values()) == {2}
     review = json.loads((out / "sourced" / "acme-fy2026q3-20260801.json").read_text())
     assert review["origin"] == "sourced" and review["fiscal_quarter"] == "FY2026Q3" and review["call_date"] == "2026-08-01"
     assert {e["name"] for e in review["executives"]} == {"Dana Whitfield", "Priya Raman"}
     export = json.loads((voice / "acme-fy2026q3-20260801.json").read_text())["exchanges"]
     first = next(iter(export.values()))
     assert first["speaker"] == "Dana Whitfield" and first["metrics"]["pitch_mean"] > 0
-    assert len(first["history"]["pitch_mean"]["values"]) == 4  # two answers on each of the two earlier calls
+    assert first["history"] is None and first["text"].startswith("Yes. Thank you, Joe")  # usuals are built on the page
 
     monkeypatch.setattr(measures, "VOICE_DIR", voice)
     monkeypatch.setattr(prices, "_get", lambda url, timeout=8.0: (_ for _ in ()).throw(OSError("offline")))
@@ -220,6 +283,77 @@ def test_build_company_end_to_end(tmp_path, monkeypatch):
     assert labeled["call"]["period"] == {"fiscal_quarter": "FY2026Q4", "label": "Q4 FY2026", "months": "Apr\u2013Jun 2026",
                                          "end": "2026-06-30", "source": "SEC 10-K", "stated": "FY2026Q3", "corrected": True}
     assert [c["period"]["months"] for c in labeled["calls"]] == ["Oct\u2013Dec 2025", "Jan\u2013Mar 2026", "Apr\u2013Jun 2026"]
+
+
+def _three_calls(tmp_path, monkeypatch):
+    processed, out, voice = tmp_path / "processed", tmp_path / "review", tmp_path / "voice"
+    processed.mkdir()
+    for n, day in enumerate(("20260201", "20260501", "20260801"), start=1):
+        call_id = f"acme-fy2026q{n}-{day}"
+        whisper = processed / f"{call_id}_abc_whisper_full.json"
+        whisper.write_text(json.dumps({"segments": _prepared() + _rows()}))
+        audio = _tone_wav(processed / f"{call_id}_abc_16000hz_mono.wav",
+                          [(14, 95, 115.0), (118, 160, 118.0), (160, 220, 215.0), (236, 270, 120.0)])
+        label = {**LABEL, "status": "completed", "call_id": call_id, "company": "Acme Devices", "ticker": "ACME",
+                 "qa_start": {"segment_index": len(_prepared()), "time": 100.0},
+                 "segments": _rows(), "transcript_path": f"/elsewhere/{whisper.name}", "audio_path": str(audio)}
+        (processed / f"{call_id}_qa_labels_v1.json").write_text(json.dumps(label))
+    monkeypatch.setattr(measures, "VOICE_DIR", voice)
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=8.0: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(prices, "CACHE_DIR", tmp_path / "prices")
+    monkeypatch.setattr(sec, "_get_json", lambda url, timeout=10.0: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(sec, "CACHE_DIR", tmp_path / "sec")
+    monkeypatch.setattr(speaker_labels, "LABEL_DIR", tmp_path / "labels")
+    monkeypatch.setattr(brief_routes, "build_brief", lambda t, c=None: builder.build_brief(t, c, review_dir=out))
+    return processed, out, voice
+
+
+def test_guesses_are_marked_and_labels_typed_on_the_page_name_speakers(tmp_path, monkeypatch):
+    processed, out, voice = _three_calls(tmp_path, monkeypatch)
+    analyze.build_company("ACME", None, processed, out, voice, prices=False)
+    brief = builder.build_brief("ACME", review_dir=out)
+    first = brief["exchanges"][0]
+    assert [t["speaker_basis"] for t in first["answer_turns"]] == ["voice", "hand-off"]
+    assert first["speaker"] == "Dana Whitfield" and first["speaker_status"] == "guess"
+    assert first["speaker_note"].startswith("Best guess: the voice's pitch matches Dana Whitfield")
+    assert [p["name"] for p in brief["people"]] == ["Dana Whitfield", "Priya Raman"]
+    words = next(m for m in first["measures"] if m["metric"] == "answer_words")
+    assert words["n_prior"] == 0  # a guess has no usual of its own: Dana's earlier answers were guesses too
+    assert all(m["source"] == "real" for m in first["measures"] if m["group"] == "voice")
+    card = next(c for c in brief["executive_cards"] if c["name"] == "Dana Whitfield")
+    assert card["guessed"] == card["answers"] == 2
+
+    client = TestClient(app)
+    for call in brief["calls"]:  # name Dana's first answer on every call; "dana" matches the known name
+        exchange_id = builder.build_brief("ACME", call["call_id"], review_dir=out)["exchanges"][0]["exchange_id"]
+        reply = client.post("/api/brief/ACME/speakers", json={"call_id": call["call_id"], "exchange_id": exchange_id,
+                                                              "turn": 0, "name": "dana"})
+        assert reply.status_code == 200 and reply.json()["name"] == "Dana Whitfield"
+    brief = builder.build_brief("ACME", review_dir=out)
+    first = brief["exchanges"][0]
+    assert first["answer_turns"][0]["speaker_basis"] == "user" and first["speaker_status"] == "named"
+    assert next(m for m in first["measures"] if m["metric"] == "answer_words")["n_prior"] == 2  # one per earlier call
+    # "Not sure" overrides a guess with Management; removing the label brings the guess back.
+    second = brief["exchanges"][1]
+    assert second["speaker_status"] == "guess"
+    client.post("/api/brief/ACME/speakers", json={"call_id": brief["call"]["call_id"], "exchange_id": second["exchange_id"],
+                                                  "turn": 0, "name": "management"})
+    after = builder.build_brief("ACME", review_dir=out)["exchanges"][1]
+    assert after["speaker"] == MANAGEMENT and after["speaker_status"] == "unknown"
+    assert all(m["source"] == "none" for m in after["measures"] if m["group"] == "voice")  # unknown voices aren't compared
+    client.post("/api/brief/ACME/speakers", json={"call_id": brief["call"]["call_id"], "exchange_id": second["exchange_id"],
+                                                  "turn": 0, "name": None})
+    assert builder.build_brief("ACME", review_dir=out)["exchanges"][1]["speaker_status"] == "guess"
+    bad = client.post("/api/brief/ACME/speakers", json={"call_id": brief["call"]["call_id"], "exchange_id": second["exchange_id"],
+                                                        "turn": 9, "name": "Dana"})
+    assert bad.status_code == 404
+    assert client.post("/api/brief/ACME/speakers", json={"call_id": brief["call"]["call_id"], "exchange_id": second["exchange_id"],
+                                                         "turn": 0, "name": "<script>"}).status_code == 422
+    # Analyzing again uses the labels before voice samples are taken.
+    summary = analyze.build_company("ACME", None, processed, out, voice, prices=False)
+    assert set(summary["named_answers"].values()) == {"2/3"}
+    review = json.loads((out / "sourced" / "acme-fy2026q1-20260201.json").read_text())
+    assert review["exchanges"][0]["answer_turns"][0]["speaker_basis"] == "user"
 
 
 def _rows_from(lines, start=100.0, step=6.0):
@@ -246,17 +380,20 @@ def test_executive_opening_beats_a_rhetorical_question_and_host_wrap_up_is_dropp
     assert question.analyst == "Karl Keirstead" and question.firm == "UBS"
 
 
-def test_voice_names_are_withdrawn_when_they_disagree_with_whom_analysts_addressed():
+def test_voice_guesses_are_not_used_when_they_disagree_with_whom_analysts_addressed():
     spans = []
-    for addressed, voiced in (("Satya Nadella", "Amy Hood"), ("Satya Nadella", "Amy Hood"), ("Amy Hood", "Amy Hood")):
+    for addressed, voiced in (("Satya Nadella", "Amy Hood"), ("Satya Nadella", "Amy Hood"), ("Amy Hood", "Amy Hood"), (None, "Amy Hood")):
         span = qa_spans(_rows())[2]
-        span.addressed_to, span.speaker, span.how = addressed, voiced, "voice"
+        span.addressed_to, span.voice_pick, span.how = addressed, voiced, None
         spans.append(span)
     check = voice_check(spans)
     assert check == {"checked": 3, "agreed": 1, "trusted": False}
-    assert withdraw_voice_names(spans) == 3 and {s.speaker for s in spans} == {MANAGEMENT}
+    finalize_names(spans, ["Satya Nadella", "Amy Hood"], voice_trusted=False)
+    # Addressed answers keep the addressed person as a guess; the voice-only one stays unknown.
+    assert [(s.speaker, s.how) for s in spans] == [("Satya Nadella", "addressed"), ("Satya Nadella", "addressed"),
+                                                   ("Amy Hood", "addressed"), (MANAGEMENT, None)]
     for span in spans:
-        span.speaker, span.how, span.addressed_to = "Amy Hood", "voice", "Amy Hood"
+        span.addressed_to, span.voice_pick = "Amy Hood", "Amy Hood"
     assert voice_check(spans)["trusted"] is True
 
 

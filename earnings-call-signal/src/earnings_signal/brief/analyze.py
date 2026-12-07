@@ -24,11 +24,12 @@ import re
 from pathlib import Path
 from typing import Callable
 
+from earnings_signal.brief import labels as speaker_labels
 from earnings_signal.brief.measures import VOICE_DIR
 from earnings_signal.brief.people import Roster, chapter_speakers, listed_executives
 from earnings_signal.brief.sourced import parsed_transcript, qa_spans
-from earnings_signal.brief.speakers import (MANAGEMENT, call_candidates, call_samples, name_executives, voice_check,
-                                            withdraw_voice_names)
+from earnings_signal.brief.speakers import (MANAGEMENT, call_candidates, call_samples, finalize_names, name_executives,
+                                            voice_check)
 from earnings_signal.review.evasiveness import ExchangeScorer
 from earnings_signal.review.library import (MARKET_CSV, REVIEW_DIR, PairedCall, ScoredCall, assemble, score_paired,
                                             write_reports)
@@ -100,8 +101,10 @@ def call_meta(call_id: str, label: dict) -> dict:
             "period_label": period, "call_date": call_date, "source_url": label.get("source_url")}
 
 
-def pair_calls(calls: list[dict]) -> tuple[list[PairedCall], dict[str, dict], dict]:
-    """Q&A pairs for each call, plus each answer turn's time window and a naming report."""
+def pair_calls(calls: list[dict], labeled: dict[str, dict[str, str]] | None = None) -> tuple[list[PairedCall], dict[str, dict], dict]:
+    """Q&A pairs for each call, plus each answer turn's time window and a naming report.
+
+    ``labeled``: speaker names typed in on the page, {call_id: {start of turn text: name}}."""
     roster = Roster.from_labels([c["label"] for c in calls])
     order = [c["call_id"] for c in calls]
     spans, samples = {}, {}
@@ -110,31 +113,28 @@ def pair_calls(calls: list[dict]) -> tuple[list[PairedCall], dict[str, dict], di
         spans[call["call_id"]] = qa_spans(label["segments"], roster, label.get("chapters"))
         samples[call["call_id"]] = call_samples(
             spans[call["call_id"]], call["prepared"], call["audio"], roster,
-            chapter_speakers(label.get("chapters"), (label.get("qa_start") or {}).get("time")))
+            chapter_speakers(label.get("chapters"), (label.get("qa_start") or {}).get("time")),
+            (labeled or {}).get(call["call_id"]))
     pooled: dict[str, list[float]] = {}
     for found in samples.values():
         for name, values in found.items():
             pooled.setdefault(name, []).extend(values)
-    paired, windows, naming = [], {}, {}
+    paired, windows, naming, candidates = [], {}, {}, {}
     for index, call in enumerate(calls):
         call_id = call["call_id"]
-        candidates = call_candidates(order, index, samples, listed_executives(call["label"]), roster)
-        naming[call_id] = name_executives(spans[call_id], call["audio"], roster, pooled, candidates)
+        candidates[call_id] = call_candidates(order, index, samples, listed_executives(call["label"]), roster)
+        name_executives(spans[call_id], call["audio"], roster, pooled, candidates[call_id])
     check = voice_check([span for found in spans.values() for span in found])
-    if not check["trusted"]:
-        for call_id in spans:
-            naming[call_id]["withdrawn"] = withdraw_voice_names(spans[call_id])
     for call in calls:
         call_id = call["call_id"]
-        answers = [s for s in spans[call_id] if s.kind == "executive"]
-        naming[call_id].update(named=sum(s.speaker != MANAGEMENT for s in answers), answers=len(answers), voice_check=check)
+        naming[call_id] = {**finalize_names(spans[call_id], candidates[call_id], check["trusted"]), "voice_check": check}
         participants = {}
         for span in spans[call_id]:
             if span.kind == "analyst" and span.analyst:
                 participants[span.analyst] = {"role": "analyst", "title": "Analyst", "firm": span.firm}
             elif span.kind == "executive" and span.speaker and span.speaker != MANAGEMENT:
                 participants[span.speaker] = {"role": "management", "title": roster.executives.get(span.speaker), "firm": None}
-        windows[call_id] = {span.text: {"start": span.start, "end": span.end}
+        windows[call_id] = {span.text: {"start": span.start, "end": span.end, "basis": span.how, "note": span.note}
                             for span in spans[call_id] if span.kind == "executive"}
         parsed = parsed_transcript(call_id, spans[call_id])
         raws = pair_exchanges(parsed, participants)
@@ -167,17 +167,16 @@ def export_voice(reviews: dict, calls: list[dict], windows: dict[str, dict], voi
                  progress: Progress | None = None) -> dict[str, int]:
     """Write ``brief_voice/<call_id>.json`` for each sourced call with a recording.
 
-    History for an answer is the same named executive's answers on the company's earlier sourced
-    calls. Answers whose speaker could not be named get no voice history (no personal baseline)."""
+    No history is stored: the page compares each answer with the same person's earlier answers when
+    it builds the brief, so a speaker labeled on the page, or a best guess, is handled there."""
     voice_dir.mkdir(parents=True, exist_ok=True)
-    earlier: dict[str, dict[str, dict]] = {}  # speaker -> measure -> {"values", "calls"}
     counts = {}
     by_id = {c["call_id"]: c for c in calls}
     for call_id in sorted(reviews, key=lambda cid: by_id[cid]["meta"]["call_date"]):
         audio, review = by_id[call_id]["audio"], reviews[call_id]
         if audio is None:
             continue
-        exchanges, measured_now = {}, []
+        exchanges = {}
         for n, exchange in enumerate(review.exchanges, start=1):
             speaker = exchange.primary_executive or MANAGEMENT
             turns = [t for t in exchange.answer_turns if t.speaker == speaker and t.text in windows.get(call_id, {})]
@@ -191,23 +190,14 @@ def export_voice(reviews: dict, calls: list[dict], windows: dict[str, dict], voi
                 metrics = {}
             if not metrics:
                 continue
-            history = earlier.get(speaker, {}) if speaker != MANAGEMENT else {}
             exchanges[exchange.exchange_id] = {
-                "segment_id": None, "speaker": speaker, "similarity": None, "metrics": metrics,
-                "history": {k: {"values": list(v["values"]), "calls": list(v["calls"])} for k, v in history.items()},
+                "segment_id": None, "speaker": speaker, "text": turn.text[:160], "similarity": None, "metrics": metrics,
+                "history": None,  # built on the page from earlier calls, so labels and guesses are respected
                 "window": window, "audio_file": audio.name,
                 "audio_url": f"/api/brief/audio/{call_id}/{exchange.exchange_id}",
             }
-            measured_now.append((speaker, metrics))
             if progress:
                 progress("voice", {"call_id": call_id, "done": n, "total": len(review.exchanges)})
-        for speaker, metrics in measured_now:
-            if speaker == MANAGEMENT:
-                continue
-            for name, value in metrics.items():
-                row = earlier.setdefault(speaker, {}).setdefault(name, {"values": [], "calls": []})
-                row["values"].append(value)
-                row["calls"].append(call_id)
         (voice_dir / f"{call_id}.json").write_text(json.dumps(
             {"call_id": call_id, "source": "podcast replay recording (answer windows from the Whisper transcript)",
              "exchanges": exchanges}, indent=1), encoding="utf-8")
@@ -223,7 +213,7 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
     calls = labeled_calls(ticker, processed)
     if not calls:
         raise LookupError(f"No labeled podcast calls for {ticker.upper()} yet.")
-    paired, windows, naming = pair_calls(calls)
+    paired, windows, naming = pair_calls(calls, speaker_labels.by_text(ticker))
     scored = []
     for item in paired:
         if progress:
@@ -233,10 +223,16 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
         # A cached verdict is reused for an unchanged exchange, but who asked and who answered always
         # come from this run (speaker naming may have changed since the verdict was cached).
         raws = {raw.exchange_id: raw for raw in item.raws}
+        named = windows.get(item.meta["call_id"], {})
+
+        def with_basis(turns):
+            return [t.model_copy(update={"speaker_basis": (named.get(t.text) or {}).get("basis"),
+                                         "speaker_note": (named.get(t.text) or {}).get("note")}) for t in turns]
+
         exchanges = [x.model_copy(update={
             "order": raw.order, "analyst": raw.analyst, "firm": raw.firm, "executives": raw.executives,
             "primary_executive": raw.primary_executive, "question_turns": raw.question_turns,
-            "answer_turns": raw.answer_turns}) for x in scored_now if (raw := raws.get(x.exchange_id))]
+            "answer_turns": with_basis(raw.answer_turns)}) for x in scored_now if (raw := raws.get(x.exchange_id))]
         scored.append(ScoredCall(item.meta, exchanges, item.participants, item.transcript_format))
     reports = assemble(scored, MARKET_CSV if MARKET_CSV.exists() else None, origin="sourced", root=ROOT)
     for call_id, review in reports.items():
@@ -256,6 +252,7 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
         "ticker": ticker.upper(), "calls": len(reports),
         "exchanges": {cid: len(r.exchanges) for cid, r in reports.items()},
         "named_answers": {cid: f"{n['named']}/{n['answers']}" for cid, n in naming.items()},
+        "guessed_answers": {cid: f"{n['guessed']}/{n['answers']}" for cid, n in naming.items()},
         "voice_check": next(iter(naming.values()))["voice_check"] if naming else None,
         "voice_answers": voice,
         "scorer": "llm" if llm else "rules",
