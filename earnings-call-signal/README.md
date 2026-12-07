@@ -594,7 +594,13 @@ answer word overlap 0.92), all 43 firms right, analyst names right on 42 (the ot
 an analyst the publisher didn't list), and executives named on 36 of 45 answers (79% of answer words), all 36
 right; the 9 left as "Management" are mostly on the one call without a recording on this machine. Speaker
 naming relies on hand-offs and voice pitch, so two executives with similar voices stay "Management" unless a
-hand-off names them.
+hand-off names them. Voice names must also agree with whom analysts addressed by name across the company's
+calls, or they are withdrawn: on NVIDIA they agreed 5 of 5 times; on Microsoft (five calls, FY2026 Q1 -
+FY2027 Q1) only 2 of 5, because Satya Nadella's pitch in the Q&A is far above his prepared remarks, so
+Microsoft's answers are labeled "Management" except where a hand-off names the speaker.
+
+To redo the judging and measuring for a company already downloaded (after a code update, or to re-judge with
+Qwen), without downloading or transcribing again: `python scripts/build_sourced_briefs.py --ticker MSFT`.
 
 Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. A replay's
 date is its publication date, not a verified call time, so the window runs from the last close before that

@@ -45,6 +45,10 @@ _ANSWER_START = re.compile(
     r"^(?:yes|yeah|yep|sure|absolutely|great question|good question|thanks?(?: you)?,? (?:\w+,? )?for (?:the|your|that) question|"
     r"thank you,? \w+\b|thanks,? \w+\b|so,? |well,? |let me|i'll (?:take|start)|first of all)", re.I)
 _ACK = re.compile(r"^(?:yes|yeah|yep|sure|absolutely|okay|ok|right|great question)\b[.,!]?", re.I)
+_MODERATION = re.compile(r"\bnext question\b|\btime for (?:one|a|our) (?:more|last|final)\b|\blast question\b|"
+                         r"\boperator\b|\bmove on to\b", re.I)
+_CLOSING = re.compile(r"\b(?:thanks?|thank you|helpful|great|perfect|appreciate[ds]?|got it|excellent|awesome|wonderful)\b|"
+                      r"^(?:yes|yeah|yep|sure|okay|ok|right|that's it)\b[^.?!]{0,12}[.!]?$", re.I)
 _BARE_THANKS = re.compile(r"^(?:great\.?\s*)?(?:thank you|thanks)(?: very much| so much| a lot)?[.!]?$", re.I)
 _NOT_NAMES = {"you", "the", "our", "operator", "it", "questions", "us", "me", "him", "her", "them", "that", "this",
               "q", "and", "so", "yes", "okay", "ok", "thanks", "great", "now", "all", "everyone", "what"}
@@ -74,6 +78,8 @@ class Span:
     firm: str | None = None
     handoff: str | None = None  # spoken first name of the executive handed this turn, if any
     speaker: str | None = None
+    how: str | None = None  # how the speaker was named: "hand-off", "voice", "addressed + voice"
+    addressed_to: str | None = None  # the executive the analyst's question named, if one
 
     @property
     def text(self) -> str:
@@ -151,6 +157,7 @@ def _intro(sentence: Sentence) -> tuple[str | None, str | None] | None:
     if not match:
         return None
     rest = re.split(r"[.?!]\s", match.group("rest") + " ")[0].strip(" .,")
+    rest = re.sub(r"[,.]?\s+(?:please (?:proceed|go ahead)|your line is (?:now )?open|go ahead)\b.*$", "", rest, flags=re.I)
     parts = _INTRO_SPLIT.split(rest, maxsplit=1)
     name = re.sub(r"[,.]", " ", parts[0]).split()
     firm = parts[1].strip(" .,") if len(parts) > 1 else None
@@ -200,8 +207,18 @@ def _roles(block: list[Sentence], analyst: str | None = None) -> list[str]:
     addressed = _addressed(analyst)
     base = ["E" if s.label == "executive" else "A" if s.label == "analyst" else None for s in block]
     asks = [("?" in s.text) for s in block]
+    before, total = [], 0
+    for s in block:
+        before.append(total)
+        total += len(s.text.split())
     first_exec = next((i for i, b in enumerate(base) if b == "E"), None)
-    if first_exec is not None:
+    # The executive's opening ("Thanks, Karl, for the question.") is the clearest boundary there is.
+    opener = next((i for i, s in enumerate(block) if 15 <= before[i] <= 0.7 * total and addressed.search(s.text)), None)
+    if opener is not None:
+        switch = opener
+        if switch > 0 and _ACK.match(block[switch - 1].text) and len(block[switch - 1].text.split()) <= 2:
+            switch -= 1  # "Yes." then "Thank you, Joe, for the question."
+    elif first_exec is not None and before[first_exec] >= 15:
         q = max((i for i in range(first_exec) if asks[i]), default=None)
         if q is not None:
             switch = q + 1
@@ -216,7 +233,6 @@ def _roles(block: list[Sentence], analyst: str | None = None) -> list[str]:
         else:
             switch = _cue_switch(block, addressed, first_exec) or first_exec
     else:
-        total = sum(len(s.text.split()) for s in block)
         seen, q = 0, None
         for i, s in enumerate(block):
             if asks[i] and (q is None or seen <= 0.45 * total):
@@ -230,14 +246,22 @@ def _roles(block: list[Sentence], analyst: str | None = None) -> list[str]:
             if switch is None:
                 return ["A"] * len(block)  # cannot tell where the answer starts: dropped by pairing
     roles = ["A"] * switch + ["E"] * (len(block) - switch)
+    # The host's wrap-up ("Thanks, Carl. Operator, next question please.") and the analyst's closing
+    # thanks are not part of the answer.
+    end = len(block)
+    while end - 1 > switch and (_MODERATION.search(block[end - 1].text) or
+                                (len(block[end - 1].text.split()) <= 7 and _CLOSING.search(block[end - 1].text))):
+        end -= 1
+    for k in range(end, len(block)):
+        roles[k] = "O"
     # Follow-ups: a run of analyst-labeled sentences after an executive-labeled stretch of the answer.
-    i = switch if first_exec is not None else len(block)
-    while i < len(block):
+    i = switch if first_exec is not None else end
+    while i < end:
         if base[i] != "A":
             i += 1
             continue
         j = i
-        while j < len(block) and base[j] in ("A", None):
+        while j < end and base[j] in ("A", None):
             j += 1
         run = range(i, j)
         if not any(base[k] == "E" for k in range(switch, i)):
@@ -249,7 +273,7 @@ def _roles(block: list[Sentence], analyst: str | None = None) -> list[str]:
             last_q = max((k for k in run if asks[k]), default=None)
             for k in run:
                 roles[k] = "A"
-            if last_q is not None and j < len(block):
+            if last_q is not None and j < end:
                 for k in range(last_q + 1, j):
                     roles[k] = "E"
         i = j
@@ -286,7 +310,7 @@ def qa_spans(rows: list[dict], roster=None, chapters: list[dict] | None = None) 
         roles = _roles(block, analyst)
         current: Span | None = None
         for sentence, role in zip(block, roles):
-            kind = "analyst" if role == "A" else "executive"
+            kind = {"A": "analyst", "E": "executive", "O": "operator"}[role]
             target = handoff_name(sentence.text) if kind == "executive" else None
             if current is None or current.kind != kind:
                 current = Span(kind, [], analyst if kind == "analyst" else None, firm if kind == "analyst" else None)

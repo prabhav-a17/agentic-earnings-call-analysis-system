@@ -18,7 +18,7 @@ from earnings_signal.api.review_app import app
 from earnings_signal.brief import analyze, builder, jobs, measures, prices, sec
 from earnings_signal.brief.people import Roster, chapter_analyst, normalize_firm
 from earnings_signal.brief.sourced import handoff_name, parsed_transcript, qa_spans, sentences
-from earnings_signal.brief.speakers import MANAGEMENT, call_samples, name_executives, semitones
+from earnings_signal.brief.speakers import MANAGEMENT, call_samples, name_executives, semitones, voice_check, withdraw_voice_names
 from earnings_signal.review.pairing import pair_exchanges
 
 LABEL = {
@@ -212,3 +212,41 @@ def test_build_company_end_to_end(tmp_path, monkeypatch):
     assert brief["exchanges"][0]["audio_url"].startswith("/api/brief/audio/acme-fy2026q3-20260801/")
     monkeypatch.setattr(brief_routes, "build_brief", lambda t, c=None: builder.build_brief(t, c, review_dir=out))
     assert TestClient(app).get("/api/brief/ACME").json()["call"]["origin"] == "sourced"
+
+
+def _rows_from(lines, start=100.0, step=6.0):
+    return [{"index": i, "role": role, "text": text, "start_time": start + i * step, "end_time": start + (i + 1) * step,
+             "speaker": None} for i, (role, text) in enumerate(lines)]
+
+
+def test_executive_opening_beats_a_rhetorical_question_and_host_wrap_up_is_dropped():
+    rows = _rows_from([
+        ("operator", "The next question comes from the line of Karl Keirstead with UBS. Please proceed."),
+        ("analyst", "Okay, thank you. Can you hear me? I'm wondering if you could unpack the guidance for Azure growth"),
+        ("analyst", "of 49 to 50 percent, and what the key drivers are given how good that number seems. Thank you."),
+        ("analyst", "Thanks, Carl, for the question. Maybe I'll start by talking about efficiency in the fleet."),
+        ("executive", "Where is the leverage going to come from? It comes from every layer of the platform working together."),
+        ("executive", "I hope that's helpful on the levers, Carl. Yes, it is. Thanks Amy. Thanks, Carl."),
+        ("mixed", "Operator, next question please."),
+    ])
+    spans = qa_spans(rows)
+    question = next(s for s in spans if s.kind == "analyst")
+    answer = next(s for s in spans if s.kind == "executive")
+    assert question.text.endswith("seems. Thank you.") and answer.text.startswith("Thanks, Carl, for the question.")
+    assert answer.text.endswith("helpful on the levers, Carl.")
+    assert spans[-1].kind == "operator" and "next question" in spans[-1].text
+    assert question.analyst == "Karl Keirstead" and question.firm == "UBS"
+
+
+def test_voice_names_are_withdrawn_when_they_disagree_with_whom_analysts_addressed():
+    spans = []
+    for addressed, voiced in (("Satya Nadella", "Amy Hood"), ("Satya Nadella", "Amy Hood"), ("Amy Hood", "Amy Hood")):
+        span = qa_spans(_rows())[2]
+        span.addressed_to, span.speaker, span.how = addressed, voiced, "voice"
+        spans.append(span)
+    check = voice_check(spans)
+    assert check == {"checked": 3, "agreed": 1, "trusted": False}
+    assert withdraw_voice_names(spans) == 3 and {s.speaker for s in spans} == {MANAGEMENT}
+    for span in spans:
+        span.speaker, span.how, span.addressed_to = "Amy Hood", "voice", "Amy Hood"
+    assert voice_check(spans)["trusted"] is True

@@ -27,7 +27,8 @@ from typing import Callable
 from earnings_signal.brief.measures import VOICE_DIR
 from earnings_signal.brief.people import Roster, chapter_speakers, listed_executives
 from earnings_signal.brief.sourced import parsed_transcript, qa_spans
-from earnings_signal.brief.speakers import MANAGEMENT, call_candidates, call_samples, name_executives
+from earnings_signal.brief.speakers import (MANAGEMENT, call_candidates, call_samples, name_executives, voice_check,
+                                            withdraw_voice_names)
 from earnings_signal.review.evasiveness import ExchangeScorer
 from earnings_signal.review.library import (MARKET_CSV, REVIEW_DIR, PairedCall, ScoredCall, assemble, score_paired,
                                             write_reports)
@@ -110,6 +111,14 @@ def pair_calls(calls: list[dict]) -> tuple[list[PairedCall], dict[str, dict], di
         call_id = call["call_id"]
         candidates = call_candidates(order, index, samples, listed_executives(call["label"]), roster)
         naming[call_id] = name_executives(spans[call_id], call["audio"], roster, pooled, candidates)
+    check = voice_check([span for found in spans.values() for span in found])
+    if not check["trusted"]:
+        for call_id in spans:
+            naming[call_id]["withdrawn"] = withdraw_voice_names(spans[call_id])
+    for call in calls:
+        call_id = call["call_id"]
+        answers = [s for s in spans[call_id] if s.kind == "executive"]
+        naming[call_id].update(named=sum(s.speaker != MANAGEMENT for s in answers), answers=len(answers), voice_check=check)
         participants = {}
         for span in spans[call_id]:
             if span.kind == "analyst" and span.analyst:
@@ -218,7 +227,7 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
         executives = []
         for person in review.executives:
             executives.append(person if person.role or not person.title else person.model_copy(update={"role": short_role(person.title)}))
-        update = {"executives": executives}
+        update = {"executives": [person for person in executives if person.name != MANAGEMENT]}
         if prices and not review.market.available:
             update["market"] = MarketContext(**price_data.reaction(review.ticker, review.call_date))
         reports[call_id] = review.model_copy(update=update)
@@ -228,6 +237,7 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
         "ticker": ticker.upper(), "calls": len(reports),
         "exchanges": {cid: len(r.exchanges) for cid, r in reports.items()},
         "named_answers": {cid: f"{n['named']}/{n['answers']}" for cid, n in naming.items()},
+        "voice_check": next(iter(naming.values()))["voice_check"] if naming else None,
         "voice_answers": voice,
         "scorer": "llm" if llm else "rules",
     }

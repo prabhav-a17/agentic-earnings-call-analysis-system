@@ -14,6 +14,8 @@ frequency over the answer): it takes a name only when that person's pitch is clo
 semitones more). Pitch separates voices that differ a lot (most often a man and a woman); two
 executives with similar voices stay "Management" unless a hand-off names them. When the analyst
 addresses one executive by name and the voice does not contradict it, that executive is used.
+Across a company's calls, voice names must also agree with whom analysts addressed by name
+(``voice_check``); if they don't, they are withdrawn and those answers stay "Management".
 Nothing is guessed: on the NVIDIA calls checked against FactSet transcripts every name given was
 right (see ``scripts/validate_sourced_calls.py``).
 """
@@ -35,6 +37,7 @@ MAX_CHUNKS = 30
 MIN_SAMPLES = 3
 NEAR = 4.0  # semitones: an answer's pitch must be this close to the person's samples
 GAP = 1.5  # semitones: and every other candidate this much further away
+MIN_CHECKS, MIN_AGREEMENT = 3, 0.75  # voice names are kept only if they agree with whom analysts addressed
 _DIRECTED = re.compile(r"(?:^|[.?!]\s+|\b(?:for|to|ask)\s+)(?P<n>[A-Z][a-z]+)(?:,|\s+(?:I|if|can|could|would|maybe))")
 
 
@@ -147,6 +150,28 @@ def call_candidates(order: list[str], index: int, samples: dict[str, dict[str, l
     return sorted(names - roster.relations)
 
 
+def voice_check(spans: list[Span]) -> dict:
+    """Do the voice-named answers agree with whom the analyst's question addressed by name?
+
+    An addressed executive usually answers first, so on a company where voice naming works the two
+    mostly agree (NVIDIA: see the README). When they disagree, pitch is not telling these executives
+    apart on this company's recordings (their voices may sound different in the Q&A than in the
+    prepared remarks), and voice names are withdrawn."""
+    checks = [(s.addressed_to, s.speaker) for s in spans if s.kind == "executive" and s.how == "voice" and s.addressed_to]
+    agree = sum(a == b for a, b in checks)
+    trusted = len(checks) < MIN_CHECKS or agree / len(checks) >= MIN_AGREEMENT
+    return {"checked": len(checks), "agreed": agree, "trusted": trusted}
+
+
+def withdraw_voice_names(spans: list[Span]) -> int:
+    count = 0
+    for span in spans:
+        if span.kind == "executive" and span.how in ("voice", "addressed + voice"):
+            span.speaker, span.how = MANAGEMENT, None
+            count += 1
+    return count
+
+
 def directed_to(question: str, roster) -> str | None:
     """The one executive an analyst's question addresses by name ("Jensen, I'm curious..."), if any."""
     names = {roster.executive(m.group("n")) for m in _DIRECTED.finditer(question or "")}
@@ -174,10 +199,12 @@ def name_executives(spans: list[Span], audio_path: Path | None, roster, profiles
         if span.kind != "executive":
             question = ""
             continue
-        if span.speaker != MANAGEMENT:
-            method[id(span)] = "hand-off"
-            continue
         directed = directed_to(question, roster)
+        span.addressed_to = directed
+        if span.speaker != MANAGEMENT:
+            method[id(span)] = span.how = "hand-off"
+            question = ""
+            continue
         pitches = [p for a, b in _chunks(span.start, span.end) if recording and (p := recording.pitch(a, b))]
         if pitches and centre:
             f0 = float(np.median(pitches))
@@ -189,9 +216,8 @@ def name_executives(spans: list[Span], audio_path: Path | None, roster, profiles
                 span.speaker, method[id(span)] = name, "voice"
             elif directed and directed in near:
                 span.speaker, method[id(span)] = directed, "addressed + voice"
-        elif directed and not centre:
-            span.speaker, method[id(span)] = directed, "addressed"
+            span.how = method.get(id(span))
         question = ""  # only the first answer after a question can be the person it addresses
     return {"answers": len(answers), "named": sum(1 for s in answers if s.speaker != MANAGEMENT),
-            "by_method": {m: sum(1 for v in method.values() if v == m) for m in ("hand-off", "voice", "addressed + voice", "addressed")},
+            "by_method": {m: sum(1 for v in method.values() if v == m) for m in ("hand-off", "voice", "addressed + voice")},
             "pitch_profiles": {n: round(c) for n, c in centre.items()}}
