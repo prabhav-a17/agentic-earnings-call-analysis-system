@@ -507,8 +507,18 @@ def test_sec_periods_label_each_call_with_its_fiscal_quarter_and_months():
     assert october["label"] == "Q1 FY2027" and october["months"] == "Jul–Sep 2026" and october["form"] == "10-Q"
     july = sec.period_for_call(periods, "2026-07-29")
     assert july["label"] == "Q4 FY2026" and july["months"] == "Apr–Jun 2026"
+    assert october["inferred"] is False
     assert sec.period_for_call(periods, "2027-06-01") is None
     assert sec.quarter_months("2026-10-26") == "Aug–Oct 2026" and sec.quarter_months("2026-02-01") == "Nov 2025–Jan 2026"
+    # The quarter's own filing isn't in SEC's data yet: the call reported the quarter after the last
+    # one filed, not that one (a January call reports Oct-Dec, not Jul-Sep).
+    january = sec.period_for_call(periods, "2027-01-28")
+    assert (january["label"], january["months"], january["inferred"]) == ("Q2 FY2027", "Oct–Dec 2026", True)
+    no_q1 = [p for p in periods if p["end"] != "2026-09-30"]
+    assert sec.period_for_call(no_q1, "2026-10-28")["label"] == "Q1 FY2027"  # after a 10-K comes Q1 of the next year
+    nvidia = [{"end": "2026-04-26", "fy": 2027, "fp": "Q1", "form": "10-Q"}, {"end": "2026-07-26", "fy": 2027, "fp": "Q2", "form": "10-Q"}]
+    late = sec.period_for_call(nvidia, "2026-11-17")  # NVIDIA's Q3 10-Q wasn't in SEC's data three weeks after the call
+    assert (late["label"], late["months"], late["end"]) == ("Q3 FY2027", "Aug–Oct 2026", "2026-10-25")
 
 
 def test_sec_quarters_pool_renamed_tags_and_derive_the_fourth_quarter():
@@ -556,13 +566,20 @@ def test_stock_window_starts_at_the_last_close_before_the_earnings_release(tmp_p
 def test_release_time_comes_from_the_earnings_8k(tmp_path, monkeypatch):
     table = {"0": {"cik_str": 789019, "ticker": "ACME", "title": "Acme"}}
     submissions = {"filings": {"recent": {
-        "form": ["10-Q", "8-K", "8-K", "4"],
-        "items": ["", "2.02,9.01", "5.07", ""],
-        "acceptanceDateTime": ["2026-10-28T16:30:00.000Z", "2026-10-28T16:04:12.000Z", "2026-10-20T09:00:00.000Z", "2026-10-28T18:00:00.000Z"]}}}
+        "form": ["10-Q", "8-K", "8-K", "4", "8-K"],
+        "items": ["", "2.02,9.01", "5.07", "", "2.02,9.01"],
+        "acceptanceDateTime": ["2026-10-28T16:30:00.000Z", "2026-10-28T20:04:12.000Z", "2026-10-20T09:00:00.000Z",
+                               "2026-10-28T18:00:00.000Z", "2026-01-28T21:04:38.000Z"]}}}
 
     def fake(url, timeout=10.0):
         return table if "company_tickers" in url else submissions
     monkeypatch.setattr(sec, "_get_json", fake)
     when = sec.release_time("acme", "2026-10-28", cache_dir=tmp_path)
-    assert when is not None and (when.hour, when.minute) == (16, 4)
+    assert when is not None and (when.hour, when.minute) == (16, 4)  # 20:04 UTC in October is 4:04 PM EDT
+    winter = sec.release_time("acme", "2026-01-28", cache_dir=tmp_path)
+    assert (winter.hour, winter.minute) == (16, 4)  # 21:04 UTC in January is 4:04 PM EST
     assert sec.release_time("acme", "2026-10-25", cache_dir=tmp_path) is None
+    import datetime as dt
+    assert sec.to_eastern(dt.datetime(2026, 7, 29, 20, 4)) == dt.datetime(2026, 7, 29, 16, 4)
+    late = sec.to_eastern(dt.datetime(2026, 1, 29, 0, 30))  # a 7:30 PM release falls on the day before in New York
+    assert late == dt.datetime(2026, 1, 28, 19, 30)

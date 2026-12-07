@@ -153,14 +153,16 @@ def _period(review: dict, periods: list[dict]) -> dict:
     """The fiscal quarter a call reported and the months it spans, from the company's SEC filings.
 
     A transcript or podcast title can name the quarter loosely (calendar instead of fiscal year), so
-    the 10-Q / 10-K that ended in the 120 days before the call decides the label when it is known."""
+    the company's 10-Q / 10-K filings decide the label when they are known (``sec.period_for_call``)."""
     from earnings_signal.brief import sec
 
     found = sec.period_for_call(periods, review.get("call_date"))
     stated = review["fiscal_quarter"]
     if found:
+        source = ("the quarter after the last SEC filing; its own isn't filed yet" if found.get("inferred")
+                  else f"SEC {found['form']}")
         return {"fiscal_quarter": found["fiscal_quarter"], "label": found["label"], "months": found["months"],
-                "end": found["end"], "source": f"SEC {found['form']}", "stated": stated,
+                "end": found["end"], "source": source, "stated": stated,
                 "corrected": found["fiscal_quarter"] != stated}
     months = review.get("period_label") if re.match(r"^[A-Z][a-z]{2}", review.get("period_label") or "") else None
     match = re.match(r"^FY(\d{4})Q(\d)$", stated or "")

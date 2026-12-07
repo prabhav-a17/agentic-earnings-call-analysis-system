@@ -593,9 +593,11 @@ has a call, the library's version is shown instead of the podcast one.
 How well the podcast path matches published transcripts (`python scripts/validate_sourced_calls.py --ticker NVDA`,
 five NVIDIA calls FY2026 Q3 - FY2027 Q3 against the transcript library): 43 of 44 exchanges found (median
 answer word overlap 0.92), all 43 firms right, analyst names right on 42 (the other is a Whisper spelling of
-an analyst the publisher didn't list). In that run, before names were split into certain names and best
-guesses, 36 of 45 answers got a name (79% of answer words), all 36 right; the 9 left as "Management" are
-mostly on the one call without a recording on this machine. The script now reports the two tiers separately.
+an analyst the publisher didn't list). Every one of the 45 answers got a speaker and all 45 are right: 2
+named for certain (hand-offs) and 43 best guesses (35 from voice, 7 from whom the analyst addressed, 1 from
+the speaker referring to the other executive). With the median pitch and no "other executive" rule, 36 of 45
+were named, all right, and 9 were left as "Management". `--processed DIR` points the script at a folder of
+labeled podcast calls other than `data/processed`.
 
 **Who is speaking.** A podcast recording doesn't say who is talking, so each answer gets one of three labels:
 
@@ -631,12 +633,14 @@ Qwen), without downloading or transcribing again: `python scripts/build_sourced_
 
 Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. The window
 starts at the last close before the earnings release went out, using the time the company filed the release
-with the SEC (8-K, Item 2.02): after the 4 PM close it runs from that day's close to the next; before the open,
+with the SEC (8-K, Item 2.02; EDGAR stamps it in UTC, converted to New York time): after the 4 PM close it runs from that day's close to the next; before the open,
 from the day before's close to that day's. When the filing time isn't available, it runs from the last close
 before the call date to the first close after it. SPY over the same window is the market's move. Descriptive only.
 
 Quarter labels: each call is labeled with the fiscal quarter its company's 10-Q / 10-K says it reported (the
-filing period that ended in the 120 days before the call) and the calendar months that quarter spans, e.g.
-"Q1 FY2027 (Jul-Sep 2026)" for Microsoft's October 2026 call. SEC figures on a call's page are for that quarter,
+filing period that ended in the 100 days before the call) and the calendar months that quarter spans, e.g.
+"Q1 FY2027 (Jul-Sep 2026)" for Microsoft's October 2026 call. When that quarter's own filing isn't in SEC's data
+yet (NVIDIA's Q3 FY2027 10-Q wasn't, three weeks after its November 17, 2026 call), the call is labeled with the
+quarter after the last one filed, and the page says so. SEC figures on a call's page are for that quarter,
 with changes against the same quarter a year earlier and the quarter right before; a fourth quarter, which
 companies report only inside the 10-K, is the full year minus the first nine months.

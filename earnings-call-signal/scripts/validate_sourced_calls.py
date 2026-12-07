@@ -60,9 +60,11 @@ def _same_person(a: str | None, b: str | None) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ticker", required=True)
+    parser.add_argument("--processed", type=Path, default=None,
+                        help="folder with the labeled podcast calls (default: data/processed)")
     args = parser.parse_args()
     ticker = args.ticker.upper()
-    calls = labeled_calls(ticker)
+    calls = labeled_calls(ticker, args.processed) if args.processed else labeled_calls(ticker)
     if not calls:
         print(f"No labeled podcast calls for {ticker}.")
         return 1
