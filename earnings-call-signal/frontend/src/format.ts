@@ -13,6 +13,22 @@ export function dateLabel(iso: string | null | undefined): string {
   return `${MONTHS[m - 1]} ${d}, ${y}`;
 }
 
+/** "Q1 FY2027 (Jul–Sep 2026)": the fiscal quarter a call reported and the calendar months it covers. */
+export function callPeriodLabel(c: { fiscal_quarter: string; period?: { months: string | null } | null }): string {
+  const months = c.period?.months;
+  return `${quarterLabel(c.fiscal_quarter)}${months ? ` (${months})` : ""}`;
+}
+
+/** A percentage change with a sign: two decimals under 1% so a small move never shows as "−0.0%". */
+export function signedPct(x: number | null | undefined): string {
+  if (x == null || !Number.isFinite(x)) return "–";
+  const v = x * 100;
+  const digits = Math.abs(v) < 1 ? 2 : 1;
+  const text = Math.abs(v).toFixed(digits);
+  if (Number(text) === 0) return `0.${"0".repeat(digits)}%`;
+  return `${v > 0 ? "+" : "−"}${text}%`;
+}
+
 export function periodLabel(period: string | null | undefined): string {
   return period ? period.replace("-", "–") : "";
 }

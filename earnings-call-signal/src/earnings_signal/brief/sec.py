@@ -1,13 +1,20 @@
-"""SEC-reported quarterly figures for any listed company, read live from SEC EDGAR's XBRL API.
+"""SEC-reported facts for any listed company, read live from SEC EDGAR and cached for a day.
 
-Used for companies outside the bundled S&P 500 snapshot, and to pick up a newer quarter than the
-snapshot has. Results are cached in ``data/processed/sec/`` for a day. The SEC asks automated
-clients to identify themselves: set ``SEC_USER_AGENT`` to "Your Name your@email" before running.
+* quarterly figures (revenue, operating income, net income, diluted EPS) from the XBRL company
+  facts, including the fourth quarter, which companies report only inside the annual 10-K
+  (fourth quarter = the year minus the first nine months);
+* which fiscal quarter each 10-Q / 10-K covers (``reported_periods``), so a call is labeled with
+  the quarter it reported and the months that quarter spans;
+* when the earnings release went out (the 8-K with Item 2.02), so the stock's move is measured
+  from the last close before the news.
+
+Results are cached in ``data/processed/sec/``. The SEC asks automated clients to identify
+themselves: set ``SEC_USER_AGENT`` to "Your Name your@email" before running.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -85,40 +92,146 @@ def _days(fact: dict) -> int | None:
         return None
 
 
+def _filing_url(cik, accession: str) -> str | None:
+    accession = str(accession or "")
+    return (f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{accession}-index.htm"
+            if cik and accession else None)
+
+
 def quarterly_facts(companyfacts: dict) -> list[dict]:
-    """Quarter-length facts (one per reported quarter) for the headline concepts."""
+    """One fact per reported quarter for each headline concept.
+
+    Quarter-length facts come straight from 10-Qs and 10-Ks. A fourth quarter is usually only inside
+    the annual 10-K, so for amounts (not per-share figures) it is the full year minus the nine
+    months to the end of the third quarter, marked ``derived``."""
     gaap = ((companyfacts or {}).get("facts") or {}).get("us-gaap") or {}
     cik = companyfacts.get("cik")
     out = []
     for metric, tags, unit in CONCEPTS:
+        # Companies switch tags over the years (Revenues -> RevenueFromContract...): pool them, and for
+        # each period keep the most recently filed value.
+        by_length: dict[tuple[str, str], dict] = {}
         for tag in tags:
-            rows = ((gaap.get(tag) or {}).get("units") or {}).get(unit) or []
-            quarters = {}
-            for row in rows:
+            for row in ((gaap.get(tag) or {}).get("units") or {}).get(unit) or []:
                 if row.get("form") not in ("10-Q", "10-K", "10-Q/A", "10-K/A") or "start" not in row:
                     continue
-                length = _days(row)
-                if length is None or not 80 <= length <= 100:
-                    continue
                 key = (row["start"], row["end"])
-                if key not in quarters or row.get("filed", "") > quarters[key].get("filed", ""):
-                    quarters[key] = row
-            if quarters:
-                for row in quarters.values():
-                    accession = str(row.get("accn", ""))
-                    filing = (f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{accession}-index.htm"
-                              if cik and accession else None)
-                    out.append({"tag": tag, "metric": metric, "value": row["val"], "unit": unit.replace("/", "-per-"),
-                                "start": row["start"], "end": row["end"], "frame": row.get("frame"), "filing": filing})
-                break
+                if key not in by_length or row.get("filed", "") > by_length[key].get("filed", ""):
+                    by_length[key] = {**row, "tag": tag}
+        quarters = {k: r for k, r in by_length.items() if 80 <= (_days(r) or 0) <= 100}
+        for row in quarters.values():
+            out.append({"tag": metric, "metric": metric, "value": row["val"], "unit": unit.replace("/", "-per-"),
+                        "start": row["start"], "end": row["end"], "frame": row.get("frame"),
+                        "filing": _filing_url(cik, row.get("accn"))})
+        if unit == "USD":
+            years = [r for r in by_length.values() if 350 <= (_days(r) or 0) <= 380]
+            nines = {r["start"]: r for r in by_length.values() if 260 <= (_days(r) or 0) <= 285}
+            have = {r["end"] for r in quarters.values()}
+            for year in years:
+                nine = nines.get(year["start"])
+                if not nine or year["end"] in have:
+                    continue
+                start = (date.fromisoformat(nine["end"]) + timedelta(days=1)).isoformat()
+                out.append({"tag": metric, "metric": metric, "value": year["val"] - nine["val"], "unit": "USD",
+                            "start": start, "end": year["end"], "frame": None, "derived": True,
+                            "filing": _filing_url(cik, year.get("accn"))})
     return out
+
+
+def reported_periods(companyfacts: dict) -> list[dict]:
+    """The fiscal period each 10-Q / 10-K reports: {end, fy, fp, form, filed}, oldest first."""
+    gaap = ((companyfacts or {}).get("facts") or {}).get("us-gaap") or {}
+    filings: dict[str, dict] = {}
+    for _, tags, unit in CONCEPTS:
+        for tag in tags:
+            for row in ((gaap.get(tag) or {}).get("units") or {}).get(unit) or []:
+                if row.get("form") not in ("10-Q", "10-K") or not row.get("fy") or not row.get("fp"):
+                    continue
+                seen = filings.setdefault(row["accn"], {"end": row["end"], "fy": row["fy"], "fp": row["fp"],
+                                                         "form": row["form"], "filed": row.get("filed")})
+                if row["end"] > seen["end"]:
+                    seen["end"] = row["end"]  # a filing's own period is the latest one it reports
+    by_end: dict[str, dict] = {}
+    for period in filings.values():
+        if period["end"] not in by_end or (period.get("filed") or "") < (by_end[period["end"]].get("filed") or ""):
+            by_end[period["end"]] = period
+    return sorted(by_end.values(), key=lambda p: p["end"])
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def quarter_months(end: str) -> str:
+    """The three calendar months a quarter ending on ``end`` spans ("Jul–Sep 2026", "Nov 2025–Jan 2026").
+
+    Fiscal quarters of 52/53-week years end a few days into a month (Feb 1): those count as the
+    month before."""
+    day = date.fromisoformat(end)
+    last = (day.year, day.month) if day.day > 7 else ((day.year, day.month - 1) if day.month > 1 else (day.year - 1, 12))
+    first = (last[0], last[1] - 2) if last[1] > 2 else (last[0] - 1, last[1] + 10)
+    if first[0] == last[0]:
+        return f"{_MONTHS[first[1] - 1]}\u2013{_MONTHS[last[1] - 1]} {last[0]}"
+    return f"{_MONTHS[first[1] - 1]} {first[0]}\u2013{_MONTHS[last[1] - 1]} {last[0]}"
+
+
+def period_for_call(periods: list[dict], call_date: str | None) -> dict | None:
+    """The quarter a call reported: the latest 10-Q / 10-K period that ended in the 120 days before it."""
+    if not call_date or not periods:
+        return None
+    day = date.fromisoformat(call_date[:10])
+    found = [p for p in periods if 0 < (day - date.fromisoformat(p["end"])).days <= 120]
+    if not found:
+        return None
+    period = found[-1]
+    quarter = 4 if period["fp"] == "FY" else int(str(period["fp"]).lstrip("Q") or 0)
+    if not 1 <= quarter <= 4:
+        return None
+    return {"fiscal_quarter": f"FY{period['fy']}Q{quarter}", "label": f"Q{quarter} FY{period['fy']}",
+            "months": quarter_months(period["end"]), "end": period["end"], "form": period["form"]}
+
+
+def company_facts(ticker: str, cache_dir: Path | None = None) -> tuple[dict | None, dict | None]:
+    """(raw XBRL company facts, company info), or (None, None) when SEC EDGAR is unreachable."""
+    folder = cache_dir or CACHE_DIR
+    info = lookup(ticker, folder)
+    if not info:
+        return None, None
+    data = _cached(f"CIK{info['cik']:010d}.json", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{info['cik']:010d}.json", folder)
+    return data, info
 
 
 def facts(ticker: str, cache_dir: Path | None = None) -> tuple[list[dict], dict | None]:
     """(quarterly facts, company info) for a ticker, or ([], None) when SEC EDGAR is unreachable."""
+    data, info = company_facts(ticker, cache_dir)
+    return (quarterly_facts(data) if data else []), info
+
+
+def call_period(ticker: str, call_date: str | None, cache_dir: Path | None = None) -> dict | None:
+    data, _ = company_facts(ticker, cache_dir)
+    return period_for_call(reported_periods(data), call_date) if data else None
+
+
+def release_time(ticker: str, call_date: str | None, cache_dir: Path | None = None) -> datetime | None:
+    """When the earnings release was filed with the SEC (8-K, Item 2.02) on the call date or the day before.
+
+    EDGAR records acceptance times in US Eastern time (the JSON appends a "Z" to them)."""
+    if not call_date:
+        return None
     folder = cache_dir or CACHE_DIR
     info = lookup(ticker, folder)
     if not info:
-        return [], None
-    data = _cached(f"CIK{info['cik']:010d}.json", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{info['cik']:010d}.json", folder)
-    return (quarterly_facts(data) if data else []), info
+        return None
+    data = _cached(f"submissions_CIK{info['cik']:010d}.json", f"https://data.sec.gov/submissions/CIK{info['cik']:010d}.json", folder)
+    recent = ((data or {}).get("filings") or {}).get("recent") or {}
+    day = date.fromisoformat(call_date[:10])
+    found = []
+    for form, items, accepted in zip(recent.get("form") or [], recent.get("items") or [], recent.get("acceptanceDateTime") or []):
+        if form not in ("8-K", "8-K/A") or "2.02" not in str(items or ""):
+            continue
+        try:
+            when = datetime.fromisoformat(str(accepted).replace("Z", "").split(".")[0])
+        except ValueError:
+            continue
+        if 0 <= (day - when.date()).days <= 1:
+            found.append(when)
+    return max(found) if found else None

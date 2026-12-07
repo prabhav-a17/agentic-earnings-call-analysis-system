@@ -602,6 +602,14 @@ Microsoft's answers are labeled "Management" except where a hand-off names the s
 To redo the judging and measuring for a company already downloaded (after a code update, or to re-judge with
 Qwen), without downloading or transcribing again: `python scripts/build_sourced_briefs.py --ticker MSFT`.
 
-Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. A replay's
-date is its publication date, not a verified call time, so the window runs from the last close before that
-date to the first close after it; SPY over the same window is the market's move. Descriptive only.
+Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. The window
+starts at the last close before the earnings release went out, using the time the company filed the release
+with the SEC (8-K, Item 2.02): after the 4 PM close it runs from that day's close to the next; before the open,
+from the day before's close to that day's. When the filing time isn't available, it runs from the last close
+before the call date to the first close after it. SPY over the same window is the market's move. Descriptive only.
+
+Quarter labels: each call is labeled with the fiscal quarter its company's 10-Q / 10-K says it reported (the
+filing period that ended in the 120 days before the call) and the calendar months that quarter spans, e.g.
+"Q1 FY2027 (Jul-Sep 2026)" for Microsoft's October 2026 call. SEC figures on a call's page are for that quarter,
+with changes against the same quarter a year earlier and the quarter right before; a fourth quarter, which
+companies report only inside the 10-K, is the full year minus the first nine months.

@@ -1,16 +1,19 @@
 """Daily closing prices for any ticker, to show how the stock moved around a call (descriptive only).
 
 Prices come from Yahoo Finance's public daily chart data, with Stooq's daily CSV as a fallback, and
-are cached in ``data/processed/prices/<TICKER>.json`` for a day. A podcast replay's date is its
-publication date, not a verified call time, so the window runs from the last close before that date
-to the first close after it: whether the call was before the open or after the close, the reaction
-falls inside it. The S&P 500 ETF (SPY) over the same window gives the market's move.
+are cached in ``data/processed/prices/<TICKER>.json`` for a day. The window starts at the last
+close before the earnings news went out and ends at the first close after it. When the time the
+company filed its earnings release with the SEC is known (8-K, Item 2.02), that time decides it: a
+release after the 4 PM close is measured from that day's close to the next day's; one before the
+open or during the session, from the day before's close to that day's. Without it, the window runs
+from the last close before the call date to the first close after it, which contains the reaction
+whenever the call was. The S&P 500 ETF (SPY) over the same window gives the market's move.
 """
 
 from __future__ import annotations
 
 import csv
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -99,9 +102,18 @@ def closes(ticker: str, fetchers=None, cache_dir: Path | None = None) -> tuple[l
     return [], None
 
 
-def _window(rows: list[tuple[str, float]], call_date: str) -> tuple[tuple[str, float], tuple[str, float]] | None:
-    before = [r for r in rows if r[0] < call_date]
-    after = [r for r in rows if r[0] > call_date]
+def _window(rows: list[tuple[str, float]], call_date: str, released: datetime | None = None):
+    if released is not None:
+        day = released.date().isoformat()
+        if released.time() >= clock(16, 0):  # after the close: that day's close, then the next
+            before = [r for r in rows if r[0] <= day]
+            after = [r for r in rows if r[0] > day]
+        else:  # before the open or during the session: the day before's close, then that day's
+            before = [r for r in rows if r[0] < day]
+            after = [r for r in rows if r[0] >= day]
+    else:
+        before = [r for r in rows if r[0] < call_date]
+        after = [r for r in rows if r[0] > call_date]
     if not before or not after:
         return None
     anchor, end = before[-1], after[0]
@@ -110,15 +122,23 @@ def _window(rows: list[tuple[str, float]], call_date: str) -> tuple[tuple[str, f
     return anchor, end
 
 
-def reaction(ticker: str, call_date: str | None, fetchers=None, cache_dir: Path | None = None) -> dict:
-    """The stock's and the market's move across the call (MarketContext fields)."""
+def _release_note(released: datetime) -> str:
+    stamp = f"{released.strftime('%b')} {released.day}, {released.year}, {released.strftime('%I:%M %p').lstrip('0')} ET"
+    side = "after the close" if released.time() >= clock(16, 0) else ("before the open" if released.time() < clock(9, 30) else "during trading")
+    return (f"From the last close before the earnings release to the first close after it. The release was filed with "
+            f"the SEC on {stamp}, {side}. Descriptive only.")
+
+
+def reaction(ticker: str, call_date: str | None, fetchers=None, cache_dir: Path | None = None,
+             released: datetime | None = None) -> dict:
+    """The stock's and the market's move across the earnings news (MarketContext fields)."""
     empty = {"available": False, "ticker": ticker.upper(), "benchmark": None, "anchor_close_date": None,
              "reaction_end_date": None, "reaction_return": None, "benchmark_return": None, "excess_return": None,
              "note": "No daily prices could be fetched for this call.", "source": None}
     if not call_date:
         return empty
     rows, source = closes(ticker, fetchers, cache_dir)
-    window = _window(rows, call_date[:10])
+    window = _window(rows, call_date[:10], released)
     if not window:
         if rows and rows[-1][0] <= call_date[:10]:
             empty["note"] = "The first close after this call is not in the price data yet."
@@ -134,4 +154,5 @@ def reaction(ticker: str, call_date: str | None, fetchers=None, cache_dir: Path 
     return {"available": True, "ticker": ticker.upper(), "benchmark": BENCHMARK if bench is not None else None,
             "anchor_close_date": start_day, "reaction_end_date": end_day, "reaction_return": stock,
             "benchmark_return": bench, "excess_return": stock - bench if bench is not None else None,
-            "note": WINDOW_NOTE, "source": source}
+            "note": _release_note(released) if released else WINDOW_NOTE, "source": source,
+            "released_at": released.isoformat() if released else None}

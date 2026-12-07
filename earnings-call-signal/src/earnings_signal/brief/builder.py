@@ -127,11 +127,32 @@ def _calls_for(reviews: list[dict], ticker: str) -> list[dict]:
     return sorted((r for r in reviews if r["ticker"].upper() == ticker), key=lambda r: r["call_date"])
 
 
-def _counts(review: dict) -> dict:
+def _period(review: dict, periods: list[dict]) -> dict:
+    """The fiscal quarter a call reported and the months it spans, from the company's SEC filings.
+
+    A transcript or podcast title can name the quarter loosely (calendar instead of fiscal year), so
+    the 10-Q / 10-K that ended in the 120 days before the call decides the label when it is known."""
+    from earnings_signal.brief import sec
+
+    found = sec.period_for_call(periods, review.get("call_date"))
+    stated = review["fiscal_quarter"]
+    if found:
+        return {"fiscal_quarter": found["fiscal_quarter"], "label": found["label"], "months": found["months"],
+                "end": found["end"], "source": f"SEC {found['form']}", "stated": stated,
+                "corrected": found["fiscal_quarter"] != stated}
+    months = review.get("period_label") if re.match(r"^[A-Z][a-z]{2}", review.get("period_label") or "") else None
+    match = re.match(r"^FY(\d{4})Q(\d)$", stated or "")
+    return {"fiscal_quarter": stated, "label": f"Q{match.group(2)} FY{match.group(1)}" if match else stated,
+            "months": months.replace("-", "\u2013") if months else None, "end": None, "source": None,
+            "stated": stated, "corrected": False}
+
+
+def _counts(review: dict, periods: list[dict] | None = None) -> dict:
     s = review["summary"]
-    return {"call_id": review["call_id"], "fiscal_quarter": review["fiscal_quarter"], "call_date": review.get("call_date"),
+    period = _period(review, periods or [])
+    return {"call_id": review["call_id"], "fiscal_quarter": period["fiscal_quarter"], "call_date": review.get("call_date"),
             "period_label": review.get("period_label"), "origin": review.get("origin"), "questions": s["questions"],
-            "answered": s["answered"], "partial": s["partial"], "deflected": s["deflected"]}
+            "answered": s["answered"], "partial": s["partial"], "deflected": s["deflected"], "period": period}
 
 
 def _guidance(review: dict) -> tuple[list[dict], list[dict], str]:
@@ -196,16 +217,22 @@ def _executive_cards(review: dict, answers: list[dict], histories: dict) -> list
 
 
 def _market(review: dict) -> dict:
-    """Saved market data for the call, else the stock's move from daily closing prices."""
+    """The stock's move around the call.
+
+    WRDS CRSP data saved with the review (computed from the call's own start time) is kept. Anything
+    else is measured from daily closing prices, starting from the last close before the earnings
+    release went out (its SEC filing time) when that is known."""
     market = review.get("market") or {}
-    if market.get("available"):
+    if market.get("available") and str(market.get("source") or "").startswith("WRDS"):
         return market
-    from earnings_signal.brief import prices
+    from earnings_signal.brief import prices, sec
 
     try:
-        return prices.reaction(review["ticker"], review.get("call_date"))
+        released = sec.release_time(review["ticker"], review.get("call_date"))
+        found = prices.reaction(review["ticker"], review.get("call_date"), released=released)
     except Exception:  # noqa: BLE001 - no prices is shown as "not available"
-        return {**market, "available": False}
+        found = {"available": False}
+    return found if found.get("available") or not market.get("available") else market
 
 
 def pending_brief(ticker: str) -> dict:
@@ -240,12 +267,16 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
             raise LookupError(call_id)
         return pending_brief(ticker)
     listed = snap.company(ticker)
-    financials = snap.financials(ticker)
     review = next((r for r in calls if r["call_id"] == call_id), None) if call_id else calls[-1]
     if review is None:
         raise LookupError(call_id)
+    financials = snap.financials(ticker, before=review.get("call_date"))
+    from earnings_signal.brief import sec
+
+    raw_facts, _ = sec.company_facts(ticker)
+    periods = sec.reported_periods(raw_facts) if raw_facts else []
     earlier = [r for r in calls if r["call_date"] < review["call_date"]]
-    history_counts = [_counts(r) for r in earlier]
+    history_counts = [_counts(r, periods) for r in earlier]
 
     histories = _histories(ticker, earlier)
     export = real_voice(review["call_id"])
@@ -281,8 +312,9 @@ def build_brief(ticker: str, call_id: str | None = None, review_dir: Path = REVI
                     "industry": (listed or {}).get("industry"), "in_sp500": bool(listed)},
         "analyzed": True,
         "analysis": jobs.status(ticker),
-        "calls": [_counts(r) for r in calls],
-        "call": {"call_id": review["call_id"], "fiscal_quarter": review["fiscal_quarter"], "call_date": review.get("call_date"),
+        "calls": [_counts(r, periods) for r in calls],
+        "call": {"call_id": review["call_id"], "fiscal_quarter": _period(review, periods)["fiscal_quarter"],
+                 "call_date": review.get("call_date"), "period": _period(review, periods),
                  "period_label": review.get("period_label"), "origin": review.get("origin"),
                  "source_url": review.get("source_url"),
                  "transcript": (review.get("provenance") or {}).get("transcript_format")},

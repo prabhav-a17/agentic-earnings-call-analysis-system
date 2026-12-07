@@ -86,8 +86,17 @@ def call_meta(call_id: str, label: dict) -> dict:
         fiscal, period = f"FY{match.group('year')}Q{match.group('q')}", f"Q{match.group('q')} FY{match.group('year')}"
     else:
         fiscal, period = f"Call {call_date}", f"Call on {call_date}"
+    ticker = (label.get("ticker") or call_id.split("-")[0]).upper()
+    try:  # the podcast title names the quarter; the company's own 10-Q / 10-K decides it when available
+        from earnings_signal.brief import sec
+
+        found = sec.call_period(ticker, call_date)
+    except Exception:  # noqa: BLE001 - offline: keep the title's quarter
+        found = None
+    if found:
+        fiscal, period = found["fiscal_quarter"], found["months"]
     return {"call_id": call_id, "company": label.get("company") or (label.get("ticker") or "").upper(),
-            "ticker": (label.get("ticker") or call_id.split("-")[0]).upper(), "fiscal_quarter": fiscal,
+            "ticker": ticker, "fiscal_quarter": fiscal,
             "period_label": period, "call_date": call_date, "source_url": label.get("source_url")}
 
 
@@ -236,7 +245,10 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
             executives.append(person if person.role or not person.title else person.model_copy(update={"role": short_role(person.title)}))
         update = {"executives": [person for person in executives if person.name != MANAGEMENT]}
         if prices and not review.market.available:
-            update["market"] = MarketContext(**price_data.reaction(review.ticker, review.call_date))
+            from earnings_signal.brief import sec
+
+            moved = price_data.reaction(review.ticker, review.call_date, released=sec.release_time(review.ticker, review.call_date))
+            update["market"] = MarketContext(**{k: v for k, v in moved.items() if k in MarketContext.model_fields})
         reports[call_id] = review.model_copy(update=update)
     write_reports(reports, out_dir, subdir="sourced")
     voice = export_voice(reports, calls, windows, voice_dir, progress)

@@ -1,8 +1,8 @@
 import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ApiError, useBrief, useBriefStatus, useNotes } from "../api/client";
-import type { Brief, BriefExchange, DataKind, Verdict } from "../api/types";
+import { ApiError, useBrief, useNotes } from "../api/client";
+import type { Brief, BriefExchange, Verdict } from "../api/types";
 import { QuestionDots, scrollToId, TopicBars, VerdictLegend } from "../components/Charts";
 import ExchangeCard from "../components/ExchangeCard";
 import LocalNav from "../components/LocalNav";
@@ -10,9 +10,8 @@ import MeasureList from "../components/MeasureList";
 import Financials from "../components/Financials";
 import PendingBrief from "./BriefPending";
 import TickerSearch from "../components/TickerSearch";
-import TrustGrid from "../components/TrustGrid";
 import { Button, PillLink, Skeleton, StateCard, VerdictChip } from "../components/primitives";
-import { dateLabel, modelLabel, pct, periodLabel, plural, quarterLabel, shorten, VERDICT_LABEL, VERDICT_MEANING } from "../format";
+import { callPeriodLabel, dateLabel, pct, plural, quarterLabel, shorten, signedPct, VERDICT_LABEL, VERDICT_MEANING } from "../format";
 import {
   guidanceFigure,
   guidanceTitle,
@@ -34,7 +33,6 @@ const SECTIONS = [
   { id: "people", label: "People" },
   { id: "topics", label: "Topics" },
   { id: "numbers", label: "Numbers" },
-  { id: "trust", label: "Trust" },
 ];
 
 /* ---------- layout ---------- */
@@ -79,7 +77,7 @@ function Card({ children, className = "" }: { children: ReactNode; className?: s
 /* ---------- 1. Summary ---------- */
 
 function CallPicker({ brief, onCall }: { brief: Brief; onCall: (id: string) => void }) {
-  const label = (c: Brief["calls"][number]) => `${quarterLabel(c.fiscal_quarter)} call${c.call_date ? ` · ${dateLabel(c.call_date)}` : ""}`;
+  const label = (c: Brief["calls"][number]) => `${callPeriodLabel(c)}${c.call_date ? ` · call on ${dateLabel(c.call_date)}` : ""}`;
   if (brief.calls.length < 2)
     return <span className="text-[14px] text-ink-2">{label(brief.calls[0] ?? { ...brief.call, questions: 0, answered: 0, partial: 0, deflected: 0 })}</span>;
   return (
@@ -133,9 +131,10 @@ function Hero({ brief, onCall }: { brief: Brief; onCall: (id: string) => void })
           <motion.p variants={reveal} className="mx-auto mt-6 max-w-[660px] text-pretty text-[21px] leading-[1.42] text-ink-2">
             {subhead(brief)}
           </motion.p>
-          {brief.call.period_label && (
+          {brief.call.period?.months && (
             <motion.p variants={reveal} className="mt-3 text-[14px] text-ink-3">
-              Covers {periodLabel(brief.call.period_label)}
+              Results for {brief.call.period.months}, {brief.company.name}'s fiscal {quarterLabel(brief.call.fiscal_quarter)}
+              {brief.call.period.source ? ` (${brief.call.period.source})` : ""}
               {brief.call.origin === "upload" ? " · uploaded transcript" : brief.call.origin === "sourced" ? " · podcast replay, transcribed by Whisper" : ""}
             </motion.p>
           )}
@@ -552,17 +551,12 @@ function Topics({ brief }: { brief: Brief }) {
 
 /* ---------- 6. Numbers ---------- */
 
-function signed(x: number | null | undefined) {
-  if (x == null) return "–";
-  return `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(1)}%`;
-}
-
 function Numbers({ brief }: { brief: Brief }) {
   const f = brief.financials;
   const m = brief.market;
   return (
     <Section id="numbers" eyebrow="The numbers" title="Reported results and how the stock reacted">
-      <Financials f={f} />
+      <Financials f={f} months={brief.call.period?.months ?? null} />
 
       <div className="mt-12">
         <p className="mb-4 flex items-center gap-2 text-[17px] font-semibold tracking-[-0.015em]">
@@ -572,14 +566,14 @@ function Numbers({ brief }: { brief: Brief }) {
           <>
             <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true }} className="grid gap-4 sm:grid-cols-3">
               {[
-                { label: `${m.ticker ?? brief.ticker} across the call`, value: m.reaction_return },
+                { label: `${m.ticker ?? brief.ticker}`, value: m.reaction_return },
                 { label: `The market (${m.benchmark ?? "SPY"})`, value: m.benchmark_return },
                 { label: `${m.ticker ?? brief.ticker} vs the market`, value: m.excess_return },
               ].map((item) => (
                 <motion.div key={item.label} variants={reveal} className="rounded-[var(--radius-tile)] bg-surface p-5 ring-1 ring-hairline/60">
                   <p className="text-[13px] font-medium text-ink-2">{item.label}</p>
                   <p className={`mt-2 text-[34px] font-semibold leading-none tracking-[-0.035em] tabular-nums ${(item.value ?? 0) >= 0 ? "text-answered" : "text-deflected-ink"}`}>
-                    {signed(item.value)}
+                    {signedPct(item.value)}
                   </p>
                 </motion.div>
               ))}
@@ -595,66 +589,6 @@ function Numbers({ brief }: { brief: Brief }) {
           <p className="text-[15px] text-ink-2">{m.note || "No price data for this call on this computer yet."}</p>
         )}
       </div>
-    </Section>
-  );
-}
-
-/* ---------- 7. Trust ---------- */
-
-const KIND: Record<DataKind, { label: string; className: string }> = {
-  real: { label: "Real", className: "bg-answered-tint text-answered" },
-  mixed: { label: "Partly real", className: "bg-partial-tint text-partial-ink" },
-  none: { label: "Not available", className: "bg-fill text-ink-3" },
-};
-
-function Trust({ brief }: { brief: Brief }) {
-  const status = useBriefStatus();
-  const ready = Boolean(status.data?.ollama.running && status.data?.ollama.model_available);
-  const rows: { label: string; kind: DataKind; note: string }[] = [
-    {
-      label: "Transcript",
-      kind: "real",
-      note: brief.call.origin === "sourced" ? "Podcast replay found by the sourcing agent, transcribed by Whisper" : brief.call.origin === "upload" ? "Uploaded transcript" : "Published call transcript",
-    },
-    { label: "Questions, verdicts and quotes", kind: brief.data.qa, note: brief.scorer.model ? `Judged by ${modelLabel(brief.scorer.model)}, locally` : "" },
-    { label: "Word measures", kind: brief.data.words, note: "Computed from the transcript" },
-    { label: "Voice measures", kind: brief.data.voice, note: brief.data.voice === "none" ? "This call's recording wasn't measured" : "From the call recording" },
-    { label: "Guidance", kind: brief.data.guidance, note: brief.data.guidance === "real" ? "Cited from both calls" : "Only shown where it has been checked against both calls" },
-    { label: "Reported results", kind: brief.data.financials, note: brief.financials.source ?? "SEC filings" },
-    { label: "Stock reaction", kind: brief.data.stock, note: brief.market.source ?? "" },
-  ];
-  return (
-    <Section id="trust" eyebrow="Can you trust it?" title="What's real on this page, and how we check the AI">
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="p-6 sm:p-7">
-          <p className="text-[17px] font-semibold tracking-[-0.015em]">Where each part comes from</p>
-          <ul className="mt-4 grid gap-3">
-            {rows.map((row) => (
-              <li key={row.label} className="flex items-center justify-between gap-4 border-t border-hairline/60 pt-3 first:border-t-0 first:pt-0">
-                <span>
-                  <span className="block text-[15px] font-medium">{row.label}</span>
-                  {row.note && <span className="block text-[13px] text-ink-3">{row.note}</span>}
-                </span>
-                <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${KIND[row.kind].className}`}>{KIND[row.kind].label}</span>
-              </li>
-            ))}
-          </ul>
-        </Card>
-        <Card className="p-6 sm:p-7">
-          <p className="text-[17px] font-semibold tracking-[-0.015em]">How the short notes are written</p>
-          <p className="mt-3 text-[15px] leading-[1.55] text-ink-2">
-            Each note next to a measure is written by <span className="font-semibold text-ink">{status.data?.notes_model ?? "Llama 3.1"}</span>, an open-source
-            model running on this computer. Before a note is shown it's checked: 16 words at most, every number must match the data, and no guesses about
-            feelings, honesty or the stock. Notes that fail are replaced by a plain template sentence.
-          </p>
-          <p className={`mt-4 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium ${ready ? "bg-answered-tint text-answered" : "bg-fill text-ink-2"}`}>
-            <span className={`size-1.5 rounded-full ${ready ? "bg-answered" : "bg-partial"}`} />
-            {ready ? "Model running: new notes are written live" : "Model off: showing saved or template notes"}
-          </p>
-        </Card>
-      </div>
-      <p className="mb-5 mt-12 text-[17px] font-semibold tracking-[-0.015em]">How we tested the Q&A judge</p>
-      <TrustGrid />
     </Section>
   );
 }
@@ -751,7 +685,6 @@ export default function BriefPage() {
       <People brief={brief} />
       <Topics brief={brief} />
       <Numbers brief={brief} />
-      <Trust brief={brief} />
       <Next brief={brief} />
     </div>
   );

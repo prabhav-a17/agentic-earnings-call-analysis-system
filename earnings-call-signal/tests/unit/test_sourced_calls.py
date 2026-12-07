@@ -213,6 +213,14 @@ def test_build_company_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(brief_routes, "build_brief", lambda t, c=None: builder.build_brief(t, c, review_dir=out))
     assert TestClient(app).get("/api/brief/ACME").json()["call"]["origin"] == "sourced"
 
+    # The podcast titled the Aug 1 call "Q3 2026"; the 10-K that ended June 30 says it reported Q4 FY2026.
+    monkeypatch.setattr(sec, "company_facts", lambda ticker, cache_dir=None: (_companyfacts(), {"cik": 789019}))
+    labeled = builder.build_brief("ACME", review_dir=out)
+    assert labeled["call"]["fiscal_quarter"] == "FY2026Q4"
+    assert labeled["call"]["period"] == {"fiscal_quarter": "FY2026Q4", "label": "Q4 FY2026", "months": "Apr\u2013Jun 2026",
+                                         "end": "2026-06-30", "source": "SEC 10-K", "stated": "FY2026Q3", "corrected": True}
+    assert [c["period"]["months"] for c in labeled["calls"]] == ["Oct\u2013Dec 2025", "Jan\u2013Mar 2026", "Apr\u2013Jun 2026"]
+
 
 def _rows_from(lines, start=100.0, step=6.0):
     return [{"index": i, "role": role, "text": text, "start_time": start + i * step, "end_time": start + (i + 1) * step,
@@ -287,3 +295,93 @@ def test_rebuild_takes_speakers_from_this_run_not_the_verdict_cache(tmp_path):
     analyze.build_company("ACME", None, processed, out, voice, prices=False)
     review = json.loads((out / "sourced" / f"{call_id}.json").read_text())
     assert all("Someone Else" not in (x["executives"] + [x["primary_executive"]]) for x in review["exchanges"])
+
+
+def _companyfacts():
+    """A Microsoft-like fiscal year (ends June 30): the 10-K reports only the full year, not Q4."""
+    def row(start, end, val, fy, fp, form, accn, filed):
+        return {"start": start, "end": end, "val": val, "fy": fy, "fp": fp, "form": form, "accn": accn, "filed": filed}
+    revenue = [
+        row("2024-07-01", "2024-09-30", 65, 2025, "Q1", "10-Q", "a1", "2024-10-30"),
+        row("2025-07-01", "2025-09-30", 77, 2026, "Q1", "10-Q", "b1", "2025-10-29"),
+        row("2024-07-01", "2024-09-30", 65, 2026, "Q1", "10-Q", "b1", "2025-10-29"),
+        row("2025-10-01", "2025-12-31", 81, 2026, "Q2", "10-Q", "b2", "2026-01-28"),
+        row("2026-01-01", "2026-03-31", 82, 2026, "Q3", "10-Q", "b3", "2026-04-29"),
+        row("2025-07-01", "2026-03-31", 240, 2026, "Q3", "10-Q", "b3", "2026-04-29"),
+        row("2025-07-01", "2026-06-30", 330, 2026, "FY", "10-K", "b4", "2026-07-29"),
+        row("2026-07-01", "2026-09-30", 92, 2027, "Q1", "10-Q", "c1", "2026-10-28"),
+        row("2025-07-01", "2025-09-30", 77, 2027, "Q1", "10-Q", "c1", "2026-10-28"),
+    ]
+    old_tag = [row("2009-07-01", "2009-09-30", 12, 2010, "Q1", "10-Q", "z1", "2009-10-23")]
+    return {"cik": 789019, "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": old_tag}},
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": revenue}}}}}
+
+
+def test_sec_periods_label_each_call_with_its_fiscal_quarter_and_months():
+    data = _companyfacts()
+    periods = sec.reported_periods(data)
+    assert [(p["end"], p["fy"], p["fp"]) for p in periods][-3:] == [("2026-03-31", 2026, "Q3"), ("2026-06-30", 2026, "FY"), ("2026-09-30", 2027, "Q1")]
+    october = sec.period_for_call(periods, "2026-10-28")
+    assert october["label"] == "Q1 FY2027" and october["months"] == "Jul–Sep 2026" and october["form"] == "10-Q"
+    july = sec.period_for_call(periods, "2026-07-29")
+    assert july["label"] == "Q4 FY2026" and july["months"] == "Apr–Jun 2026"
+    assert sec.period_for_call(periods, "2027-06-01") is None
+    assert sec.quarter_months("2026-10-26") == "Aug–Oct 2026" and sec.quarter_months("2026-02-01") == "Nov 2025–Jan 2026"
+
+
+def test_sec_quarters_pool_renamed_tags_and_derive_the_fourth_quarter():
+    rows = [r for r in sec.quarterly_facts(_companyfacts()) if r["metric"] == "Revenue"]
+    by_end = {r["end"]: r for r in rows}
+    assert by_end["2009-09-30"]["value"] == 12 and by_end["2026-09-30"]["value"] == 92
+    assert by_end["2026-06-30"]["value"] == 330 - 240 and by_end["2026-06-30"]["derived"] is True
+    assert by_end["2026-06-30"]["start"] == "2026-04-01"
+
+
+def test_financials_compare_with_the_adjacent_quarter_and_a_year_earlier(monkeypatch):
+    from earnings_signal.brief import snapshot
+
+    monkeypatch.setattr(sec, "facts", lambda ticker, cache_dir=None: (sec.quarterly_facts(_companyfacts()), {"cik": 789019}))
+    monkeypatch.setattr(snapshot, "company", lambda ticker: None)
+    latest = snapshot.financials("ACME")
+    revenue = latest["headline"][0]
+    assert latest["latest_period_end"] == "2026-09-30" and revenue["value"] == 92
+    assert revenue["prior_end"] == "2026-06-30" and abs(revenue["change"] - (92 / 90 - 1)) < 1e-9
+    assert revenue["year_ago_end"] == "2025-09-30" and abs(revenue["change_yoy"] - (92 / 77 - 1)) < 1e-9
+    july = snapshot.financials("ACME", before="2026-07-29")
+    assert july["latest_period_end"] == "2026-06-30" and july["headline"][0]["derived"] and july["stale"] is False
+    late = snapshot.financials("ACME", before="2027-01-28")
+    assert late["stale"] is True  # the Dec 2026 quarter isn't in the data
+    # A missing quarter gives no comparison rather than an older one.
+    gap = [f for f in sec.quarterly_facts(_companyfacts()) if f["end"] != "2026-06-30"]
+    assert snapshot.comparable(next(f for f in gap if f["end"] == "2026-09-30"), gap) is None
+
+
+def test_stock_window_starts_at_the_last_close_before_the_earnings_release(tmp_path):
+    from datetime import datetime
+
+    closes = [("2026-07-28", 100.0), ("2026-07-29", 99.0), ("2026-07-30", 114.0), ("2026-07-31", 115.0)]
+    fetchers = (("test closes", lambda ticker: closes),)
+    after = prices.reaction("acme", "2026-07-29", fetchers=fetchers, cache_dir=tmp_path, released=datetime(2026, 7, 29, 16, 5))
+    assert (after["anchor_close_date"], after["reaction_end_date"]) == ("2026-07-29", "2026-07-30")
+    assert abs(after["reaction_return"] - (114 / 99 - 1)) < 1e-9 and "after the close" in after["note"]
+    before = prices.reaction("acme", "2026-07-30", fetchers=fetchers, cache_dir=tmp_path, released=datetime(2026, 7, 30, 7, 0))
+    assert (before["anchor_close_date"], before["reaction_end_date"]) == ("2026-07-29", "2026-07-30")
+    assert "before the open" in before["note"]
+    unknown = prices.reaction("acme", "2026-07-29", fetchers=fetchers, cache_dir=tmp_path)
+    assert (unknown["anchor_close_date"], unknown["reaction_end_date"]) == ("2026-07-28", "2026-07-30")
+
+
+def test_release_time_comes_from_the_earnings_8k(tmp_path, monkeypatch):
+    table = {"0": {"cik_str": 789019, "ticker": "ACME", "title": "Acme"}}
+    submissions = {"filings": {"recent": {
+        "form": ["10-Q", "8-K", "8-K", "4"],
+        "items": ["", "2.02,9.01", "5.07", ""],
+        "acceptanceDateTime": ["2026-10-28T16:30:00.000Z", "2026-10-28T16:04:12.000Z", "2026-10-20T09:00:00.000Z", "2026-10-28T18:00:00.000Z"]}}}
+
+    def fake(url, timeout=10.0):
+        return table if "company_tickers" in url else submissions
+    monkeypatch.setattr(sec, "_get_json", fake)
+    when = sec.release_time("acme", "2026-10-28", cache_dir=tmp_path)
+    assert when is not None and (when.hour, when.minute) == (16, 4)
+    assert sec.release_time("acme", "2026-10-25", cache_dir=tmp_path) is None

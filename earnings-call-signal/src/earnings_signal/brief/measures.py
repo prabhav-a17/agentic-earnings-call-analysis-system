@@ -94,7 +94,7 @@ def compare(measure: Measure, value: float | None, history: History | None, sour
     pct = (value - usual) / abs(usual) if usual else None
     low = high = None
     if usual is not None and sd is not None:
-        spread = max(sd, measure.floor)
+        spread = NOTABLE * max(sd, measure.floor)  # outside this range = flagged notable or unusual
         low, high = max(usual - spread, 0.0), usual + spread  # every measure is zero or more
     direction = None if usual is None or value == usual else ("up" if value > usual else "down")
     return {

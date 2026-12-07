@@ -249,6 +249,7 @@ export interface BriefCall {
   answered: number;
   partial: number;
   deflected: number;
+  period?: CallPeriod;
 }
 
 export interface Quote {
@@ -298,7 +299,14 @@ export interface FinancialRow {
   filing: string | null;
   prior_value: number | null;
   prior_end: string | null;
+  /** Change from the quarter right before (none when that quarter isn't in the data). */
   change: number | null;
+  year_ago_value?: number | null;
+  year_ago_end?: string | null;
+  /** Change from the same quarter a year earlier. */
+  change_yoy?: number | null;
+  /** A fourth quarter worked out as the full year minus the first nine months (from the 10-K). */
+  derived?: boolean;
 }
 
 export type DataKind = "real" | "mixed" | "none";
@@ -332,6 +340,19 @@ export interface BriefFinancials {
   headline: FinancialRow[];
   all: FinancialRow[];
   source: string | null;
+  /** The latest quarter in the data ended well before this call: the quarter it reported isn't in yet. */
+  stale?: boolean;
+}
+
+/** The fiscal quarter a call reported, from the company's SEC filings when available. */
+export interface CallPeriod {
+  fiscal_quarter: string;
+  label: string;
+  months: string | null;
+  end: string | null;
+  source: string | null;
+  stated: string;
+  corrected: boolean;
 }
 
 export interface BriefCompany {
@@ -369,6 +390,7 @@ export interface Brief {
     origin: string;
     source_url?: string | null;
     transcript?: string | null;
+    period?: CallPeriod;
   };
   data: { qa: DataKind; words: DataKind; voice: DataKind; financials: DataKind; stock: DataKind; guidance: DataKind };
   summary: Summary;
