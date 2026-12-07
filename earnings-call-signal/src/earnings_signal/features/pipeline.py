@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 import json
 from sqlalchemy.orm import Session, sessionmaker
 
-from earnings_signal.agents.linguistic import assess_answer, detect_potential_inconsistencies
+from earnings_signal.agents.linguistic import detect_potential_inconsistencies
 from earnings_signal.features.acoustic import UNITS, extract_turn_features
 from earnings_signal.features.alignment import align_turns_to_transcription
 from earnings_signal.models import (

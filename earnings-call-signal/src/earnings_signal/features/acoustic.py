@@ -1,6 +1,5 @@
 """Per-turn acoustic descriptors. Values describe sound patterns, not deception."""
 
-import math
 import re
 from pathlib import Path
 import wave

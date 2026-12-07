@@ -1,6 +1,5 @@
 from pathlib import Path
 
-from sqlalchemy.orm import Session
 
 from earnings_signal.audio.pipeline import process_registered_audio
 from earnings_signal.database import create_db_engine, create_schema, session_factory

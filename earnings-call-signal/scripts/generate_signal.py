@@ -1,7 +1,6 @@
 """Generate an evidence-linked, review-only company research signal."""
 
 import argparse
-from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path

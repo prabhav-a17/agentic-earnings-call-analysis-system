@@ -14,7 +14,7 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from earnings_signal.agents.linguistic import NUMBER
-from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, WORDS, Measure, display, meaning
+from earnings_signal.brief.catalog import BY_ID, WORDS, Measure, display, meaning
 from earnings_signal.features import answer_insights, qa_language
 from earnings_signal.review.deviation import _FORWARD_RE, _HEDGE_RE
 
@@ -146,4 +146,3 @@ def answer_text(exchange: dict) -> tuple[str, str]:
     return speaker, " ".join(t.get("text", "") for t in chosen).strip()
 
 
-ALL_IDS = [measure.id for measure in ANSWER_MEASURES]

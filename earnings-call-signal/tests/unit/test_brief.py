@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from earnings_signal.api import brief_routes
 from earnings_signal.api.review_app import app
 from earnings_signal.brief import builder, measures, notes
-from earnings_signal.brief.catalog import ANSWER_MEASURES
 from earnings_signal.review.evasiveness import ExchangeScorer
 from earnings_signal.review.library import ScoredCall, assemble, pair_call_text, score_paired, write_reports
 

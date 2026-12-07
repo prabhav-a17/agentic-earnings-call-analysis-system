@@ -2,7 +2,6 @@ import io
 import json
 from pathlib import Path
 
-import pytest
 
 from earnings_signal.providers import ollama as ollama_module
 from earnings_signal.providers.ollama import OllamaChat

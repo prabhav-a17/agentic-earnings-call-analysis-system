@@ -19,7 +19,7 @@ from statistics import mean
 from earnings_signal.brief import jobs
 from earnings_signal.brief import labels as speaker_labels
 from earnings_signal.brief import snapshot as snap
-from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, WORDS, display, meaning
+from earnings_signal.brief.catalog import ANSWER_MEASURES, BY_ID, DEFLECTION, VOICE, display, meaning
 from earnings_signal.brief.measures import History, answer_text, compare, rank, real_voice, template_note, word_values
 from earnings_signal.brief.speakers import MANAGEMENT
 from earnings_signal.review.deviation import call_stats, compare_with_history, largest_change
@@ -423,4 +423,3 @@ def search(query: str, limit: int = 12, review_dir: Path = REVIEW_DIR) -> list[d
     return hits[:limit]
 
 
-WORD_IDS = [m.id for m in WORDS]

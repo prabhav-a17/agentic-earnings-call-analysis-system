@@ -1,2 +1,11 @@
 # User-supplied earnings-call audio is large and may have redistribution limits.
 /*.mp3
+
+# macOS folder metadata
+.DS_Store
+
+# Licensed training data and annotation coordinator files: share privately, never commit
+/data-all.sav
+*.sav
+private_key.json
+earnings-call-signal/NVDA_QA_organizer_only/
