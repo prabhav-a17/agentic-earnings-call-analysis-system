@@ -83,6 +83,7 @@ class Span:
     handoff_text: str | None = None  # the sentence that handed this turn over
     addressed_to: str | None = None  # the executive the analyst's question named, if one
     voice_pick: str | None = None  # whom the voice sounds like, when it clearly matches one person
+    others: dict = field(default_factory=dict)  # executives the speaker refers to as someone else -> the words
 
     @property
     def text(self) -> str:

@@ -5,8 +5,10 @@
    themselves ("This is Colette") names themselves. A name a person types in on the page counts too.
 2. Best guess (shown as a guess): no one states it, but something points to one person. In order:
    the analyst addressed that executive by name ("Satya, ...") and this is the first answer; the
-   voice's pitch matches that executive's samples from the company's calls (only when, across the
-   company, voice picks agree with whom analysts addressed); or only one executive is on the call.
+   speaker refers to every other executive on the call as someone else ("Let me start, and Satya
+   can add", so it's Amy); the voice's pitch matches that executive's samples from the company's
+   calls (only when, across the company, voice picks agree with whom analysts addressed); or only
+   one executive is on the call. A guess never names someone the speaker referred to as someone else.
 3. "Management": nothing points to anyone.
 
 Voice samples come only from named stretches: the episode's chapter markers for the prepared
@@ -31,12 +33,26 @@ MAX_CHUNKS = 30
 MIN_SAMPLES = 3
 NEAR = 4.0  # semitones: an answer's pitch must be this close to the person's samples
 GAP = 1.5  # semitones: and every other candidate this much further away
+LOW_PERCENTILE = 20  # see Recording.pitch
 MIN_CHECKS, MIN_AGREEMENT = 3, 0.75  # voice guesses are used only if they agree with whom analysts addressed
 CONFIRMED = ("transcript", "hand-off", "introduced", "user")
-GUESSES = ("addressed", "voice", "only executive")
+GUESSES = ("addressed", "the other executive", "voice", "only executive")
 _INTRODUCED = re.compile(r"^(?i:(?:(?:hi|hello|yes|yeah|sure|okay|so|and),?\s+)*(?:this is|it's|it is))\s+"
                          r"(?P<n>[A-Z][a-z]+)\b(?!['\u2019]s)(?!\s+(?:a|an|the|our|very|really|not|just|is|was)\b)"
                          r"|^(?P<m>[A-Z][a-z]+)\s+here\b(?!['\u2019]s)")
+_NAME = r"(?P<n>[A-Z][a-z]+)"
+# The speaker talking about another executive, so not them: "Satya can add", "I'll let Amy talk",
+# "Maybe I'll start, Satya", "as Jensen said", "Colette and I", "Amy, anything to add?".
+_OTHERS = [re.compile(p) for p in (
+    rf"\b(?:I'll|I will|I'd|[Ll]et me|I'm going to|I want to)\s+(?:let|have|ask|pass it to|hand it (?:over )?to|turn it (?:over )?to)\s+{_NAME}\b",
+    rf"\b{_NAME},?\s+(?:you\s+)?(?:can|could|will|may|might|should|would|wants? to)\s+(?:also\s+)?"
+    r"(?:add|talk|speak|comment|take|follow|chime|jump|fill|cover|address|expand|elaborate|weigh)\b",
+    rf"\bI'll start(?: off)?,?\s+{_NAME}\b",
+    rf"\b(?:[Aa]s|[Ll]ike)\s+{_NAME}\s+(?:just\s+)?(?:said|mentioned|noted|talked|described|outlined|referenced|pointed out|alluded)",
+    rf"\b{_NAME}\s+and I\b",
+    rf"\b{_NAME}(?:'s| has)\s+(?:already\s+)?(?:talked|mentioned|said|covered)\b",
+    rf"\b{_NAME},\s+(?:do you want|did you want|anything|feel free|why don't you|maybe you|you want|go ahead|over to you)",
+)]
 _DIRECTED = re.compile(r"(?:^|[.?!]\s+|\b(?:for|to|ask)\s+)(?P<n>[A-Z][a-z]+)(?:,|\s+(?:I|if|can|could|would|maybe))")
 
 
@@ -77,10 +93,15 @@ class Recording:
         self.signal, self.rate = _read_wav(Path(audio_path))
 
     def pitch(self, start: float, end: float) -> float | None:
-        """Median pitch (Hz) over a window, or None when it has too little clear voice."""
+        """Typical low pitch (Hz) over a window: the 20th percentile of its voiced frames, or None when
+        it has too little clear voice.
+
+        Not the median: on phone-quality audio a low voice's fundamental is faint, and the tracker
+        often lands an octave up. On Microsoft's calls that put Satya Nadella's Q&A answers at a median
+        of 165-213 Hz, overlapping Amy Hood's 205-216; their 20th percentiles are 122-140 and 180-190."""
         a, b = int(max(start, 0) * self.rate), int(min(end * self.rate, len(self.signal)))
         f0 = pitch_track(self.signal[a:b], self.rate)
-        return float(np.median(f0)) if len(f0) >= 25 else None
+        return float(np.percentile(f0, LOW_PERCENTILE)) if len(f0) >= 25 else None
 
 
 def semitones(a: float, b: float) -> float:
@@ -184,13 +205,26 @@ def voice_check(spans: list[Span]) -> dict:
     """Do voice picks agree with whom the analyst's question addressed by name?
 
     An addressed executive usually answers first, so on a company where pitch tells the executives
-    apart the two mostly agree (NVIDIA: 5 of 5). When they disagree (Microsoft: 2 of 5, because
-    Satya Nadella's pitch in the Q&A is far above his prepared remarks), voice is not used even as
-    a guess."""
-    checks = [(s.addressed_to, s.voice_pick) for s in spans if s.kind == "executive" and s.voice_pick and s.addressed_to]
+    apart the two mostly agree; when they don't, voice is not used even as a guess. An answer whose
+    speaker refers to the addressed executive as someone else ("I'll let Satya talk about this") is
+    left out: the analyst's choice of addressee is wrong there, not the voice."""
+    checks = [(s.addressed_to, s.voice_pick) for s in spans
+              if s.kind == "executive" and s.voice_pick and s.addressed_to and s.addressed_to not in s.others]
     agree = sum(a == b for a, b in checks)
     trusted = len(checks) < MIN_CHECKS or agree / len(checks) >= MIN_AGREEMENT
     return {"checked": len(checks), "agreed": agree, "trusted": trusted}
+
+
+def others_named(span: Span, roster) -> dict[str, str]:
+    """Executives the speaker of ``span`` talks about as someone else, with the words that show it."""
+    found: dict[str, str] = {}
+    for sentence in span.sentences:
+        for pattern in _OTHERS:
+            for match in pattern.finditer(sentence.text):
+                name = roster.executive(match.group("n"))
+                if name and name not in found:
+                    found[name] = sentence.text.strip()
+    return found
 
 
 def directed_to(question: str, roster) -> str | None:
@@ -222,6 +256,7 @@ def name_executives(spans: list[Span], audio_path: Path | None, roster, profiles
             continue
         span.addressed_to = directed_to(question, roster)
         question = ""  # only the first answer after a question can be the person it addresses
+        span.others = others_named(span, roster)
         if span.how in CONFIRMED:
             continue
         pitches = [p for a, b in _chunks(span.start, span.end) if recording and (p := recording.pitch(a, b))]
@@ -239,14 +274,20 @@ def finalize_names(spans: list[Span], candidates: list[str], voice_trusted: bool
     for span in spans:
         if span.kind != "executive" or span.how in CONFIRMED:
             continue
-        if span.addressed_to:
+        rest = [c for c in candidates if c not in span.others]
+        if span.addressed_to and span.addressed_to not in span.others:
             first = span.addressed_to.split()[0]
             span.speaker, span.how = span.addressed_to, "addressed"
             span.note = f"Best guess: the analyst addressed {first} by name and this is the first answer"
-        elif voice_trusted and span.voice_pick:
+        elif span.others and len(rest) == 1:
+            other, words = next(iter(span.others.items()))
+            span.speaker, span.how = rest[0], "the other executive"
+            span.note = (f'Best guess: the speaker refers to {other.split()[0]} as someone else ("{words[:120]}"), '
+                         f"and {rest[0]} is the only other executive on this call")
+        elif voice_trusted and span.voice_pick and span.voice_pick not in span.others:
             span.speaker, span.how = span.voice_pick, "voice"
             span.note = f"Best guess: the voice's pitch matches {span.voice_pick} on this company's calls"
-        elif len(candidates) == 1:
+        elif len(candidates) == 1 and candidates[0] not in span.others:
             span.speaker, span.how = candidates[0], "only executive"
             span.note = "Best guess: the only executive known to be on this call"
         else:

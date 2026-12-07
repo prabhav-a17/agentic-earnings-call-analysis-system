@@ -4,7 +4,7 @@ import type { SpeakerBasis, SpeakerStatus } from "../api/types";
 import { snappy } from "../motion/presets";
 
 export const MANAGEMENT = "Management";
-const GUESSES: SpeakerBasis[] = ["addressed", "voice", "only executive"];
+const GUESSES: SpeakerBasis[] = ["addressed", "the other executive", "voice", "only executive"];
 
 export interface Person {
   name: string;

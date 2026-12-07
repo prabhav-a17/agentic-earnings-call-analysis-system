@@ -130,9 +130,11 @@ def test_voice_pitch_names_answers_only_when_clear(tmp_path):
     name_executives(spans, audio, roster, samples, ["Dana Whitfield", "Priya Raman"])
     report = finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
     answers = [s for s in spans if s.kind == "executive"]
-    # The hand-off is certain; the two voice matches are shown as best guesses.
-    assert [(s.speaker, s.how) for s in answers] == [("Dana Whitfield", "voice"), ("Priya Raman", "hand-off"),
+    # The hand-off is certain; the others are best guesses. The first answer ends "Priya, anything to
+    # add on margins?", so its speaker isn't Priya: that comes before the voice match.
+    assert [(s.speaker, s.how) for s in answers] == [("Dana Whitfield", "the other executive"), ("Priya Raman", "hand-off"),
                                                       ("Dana Whitfield", "voice")]
+    assert answers[0].voice_pick == "Dana Whitfield"
     assert report["named"] == 1 and report["guessed"] == 2 and report["unknown"] == 0
     assert answers[1].note.startswith("Named when the turn was handed over") and answers[0].note.startswith("Best guess")
     # Voice samples come only from named stretches, never from a guess.
@@ -149,7 +151,7 @@ def test_voice_pitch_names_answers_only_when_clear(tmp_path):
     call_samples(spans, _prepared(), audio, roster, [])
     name_executives(spans, audio, roster, samples, ["Dana Whitfield"])
     finalize_names(spans, ["Dana Whitfield"], voice_trusted=False)
-    assert [s.how for s in spans if s.kind == "executive"] == ["only executive", "hand-off", "only executive"]
+    assert [s.how for s in spans if s.kind == "executive"] == ["the other executive", "hand-off", "only executive"]
 
 
 def test_tiers_named_then_guess_then_management():
@@ -183,6 +185,46 @@ def test_tiers_named_then_guess_then_management():
     name_executives(spans, None, roster, {}, ["Dana Whitfield", "Priya Raman"])
     finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
     assert labeled[0].speaker == "Dana Whitfield" and labeled[2].speaker == MANAGEMENT
+
+
+def test_the_speaker_referring_to_the_other_executive_points_to_them():
+    roster = Roster.from_labels([LABEL])
+    rows = _rows_from([
+        ("operator", "Your first question comes from Joseph Moore with Morgan Stanley. Please proceed."),
+        ("analyst", "Dana, how should we think about margins next year?"),
+        ("executive", "Thanks, Joe. Let me start, and Dana can add some broader comments. Margins hold in the low seventies."),
+        ("operator", "Your next question comes from Stacy Rasgon with Bernstein Research. Please proceed."),
+        ("analyst", "What is the plan for buybacks this year?"),
+        ("executive", "Maybe I'll start, Priya, and then you can add. We will keep buying back shares."),
+        ("operator", "Your next question comes from Joseph Moore with Morgan Stanley. Please proceed."),
+        ("analyst", "Can you comment on supply?"),
+        ("executive", "As Priya said earlier, supply improves every month. Maybe you can add more color."),
+    ])
+    spans = qa_spans(rows, roster)
+    call_samples(spans, [], None, roster, [])
+    name_executives(spans, None, roster, {}, ["Dana Whitfield", "Priya Raman"])
+    finalize_names(spans, ["Dana Whitfield", "Priya Raman"], voice_trusted=True)
+    answers = [s for s in spans if s.kind == "executive"]
+    # The analyst addressed Dana, but the speaker says "Dana can add": not Dana, so Priya.
+    assert [(s.speaker, s.how) for s in answers] == [("Priya Raman", "the other executive"), ("Dana Whitfield", "the other executive"),
+                                                      ("Dana Whitfield", "the other executive")]
+    assert answers[0].note == ('Best guess: the speaker refers to Dana as someone else ("Let me start, and Dana can add some '
+                               'broader comments."), and Priya Raman is the only other executive on this call')
+    assert list(answers[2].others) == ["Priya Raman"]  # "Maybe you can add" names no one
+    # With three executives on the call, ruling one out doesn't point to anyone.
+    spans = qa_spans(rows, roster)
+    call_samples(spans, [], None, roster, [])
+    name_executives(spans, None, roster, {}, None)
+    finalize_names(spans, ["Dana Whitfield", "Priya Raman", "Sam Ortiz"], voice_trusted=True)
+    assert [s.speaker for s in spans if s.kind == "executive"] == [MANAGEMENT] * 3
+
+
+def test_pitch_is_the_low_percentile_so_octave_slips_dont_move_it(tmp_path):
+    # 120 Hz speech where the tracker would land an octave up half the time: the median is ambiguous,
+    # the 20th percentile stays near the real pitch.
+    audio = _tone_wav(tmp_path / "slips.wav", [(0, 4, 120.0), (4, 8, 240.0), (8, 12, 120.0), (12, 16, 240.0), (16, 20, 120.0)])
+    from earnings_signal.brief.speakers import Recording
+    assert semitones(Recording(audio).pitch(0, 20), 120.0) < 1.0
 
 
 def test_self_introductions():
@@ -313,9 +355,11 @@ def test_guesses_are_marked_and_labels_typed_on_the_page_name_speakers(tmp_path,
     analyze.build_company("ACME", None, processed, out, voice, prices=False)
     brief = builder.build_brief("ACME", review_dir=out)
     first = brief["exchanges"][0]
-    assert [t["speaker_basis"] for t in first["answer_turns"]] == ["voice", "hand-off"]
+    assert [t["speaker_basis"] for t in first["answer_turns"]] == ["the other executive", "hand-off"]
     assert first["speaker"] == "Dana Whitfield" and first["speaker_status"] == "guess"
-    assert first["speaker_note"].startswith("Best guess: the voice's pitch matches Dana Whitfield")
+    assert first["speaker_note"].startswith("Best guess: the speaker refers to Priya as someone else")
+    second = brief["exchanges"][1]
+    assert second["speaker_note"].startswith("Best guess: the voice's pitch matches Dana Whitfield")
     assert [p["name"] for p in brief["people"]] == ["Dana Whitfield", "Priya Raman"]
     words = next(m for m in first["measures"] if m["metric"] == "answer_words")
     assert words["n_prior"] == 0  # a guess has no usual of its own: Dana's earlier answers were guesses too

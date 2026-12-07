@@ -4,7 +4,7 @@ export type Verdict = "answered" | "partial" | "deflected";
 export type Flag = "none" | "notable" | "unusual" | "insufficient_history";
 
 /** How an answer turn's speaker is known. null: the published transcript names them. */
-export type SpeakerBasis = "transcript" | "hand-off" | "introduced" | "user" | "addressed" | "voice" | "only executive";
+export type SpeakerBasis = "transcript" | "hand-off" | "introduced" | "user" | "addressed" | "the other executive" | "voice" | "only executive";
 
 export interface Turn {
   speaker: string;

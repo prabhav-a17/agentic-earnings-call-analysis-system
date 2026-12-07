@@ -604,11 +604,19 @@ mostly on the one call without a recording on this machine. The script now repor
    themselves.
 2. *Best guess* (marked "best guess" on the page, with the reason on hover): nothing states it, but something
    points to one person. In order: the analyst addressed that executive by name and this is the first answer;
-   the voice's pitch clearly matches that executive's samples from the company's calls; or only one executive
-   is listed for the call. Pitch is used only when, across the company's calls, pitch matches agree with whom
-   analysts addressed by name: on NVIDIA they agreed 5 of 5 times; on Microsoft (five calls, FY2026 Q1 -
-   FY2027 Q1) only 2 of 5, because Satya Nadella's pitch in the Q&A is far above his prepared remarks.
+   the speaker refers to the call's other executive as someone else ("Let me start, and Satya can add", so
+   it's Amy Hood); the voice's pitch clearly matches that executive's samples from the company's calls; or only
+   one executive is known to be on the call. A guess never names someone the speaker referred to as someone
+   else. Pitch is used only when, across the company's calls, pitch matches agree with whom analysts
+   addressed by name.
 3. *Management*: nothing points to anyone.
+
+Pitch here is each 20-second chunk's 20th-percentile pitch, not its median: on phone-quality audio a low
+voice's fundamental is faint and the tracker often lands an octave up. With the median, Satya Nadella's Q&A
+answers measured 165-213 Hz against Amy Hood's 205-216, and pitch matches agreed with whom analysts addressed
+only 2 of 5 times; with the 20th percentile (122-140 Hz against 180-190) they agree 4 of 4, and the three
+answers guessed from "the other executive" agree with the voice as well. Microsoft's five calls now have 1
+named answer, 33 best guesses and 3 left as "Management" out of 37.
 
 On a podcast-sourced call, "Who is this?" next to any answer's speaker lets the reader pick the person (or type a
 name, or say "not sure"). Labels are saved in `data/processed/brief_speakers/<TICKER>.json` and count as
