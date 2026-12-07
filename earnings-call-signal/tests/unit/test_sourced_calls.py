@@ -250,3 +250,40 @@ def test_voice_names_are_withdrawn_when_they_disagree_with_whom_analysts_address
     for span in spans:
         span.speaker, span.how, span.addressed_to = "Amy Hood", "voice", "Amy Hood"
     assert voice_check(spans)["trusted"] is True
+
+
+def test_whisper_loops_and_closing_remarks_are_not_quoted():
+    rows = _rows_from([
+        ("operator", "Your first question comes from Adam Wood with Morgan Stanley. Please proceed."),
+        ("analyst", "Thank you. Thank you. Thank you. Thank you. What drives returns over the next few years, utilization or pricing?"),
+        ("executive", "Thanks for the question, Adam. It will come from every layer of the stack working together over time."),
+        ("executive", "That wraps up the Q&A portion of today's earnings call. Thank you for joining us today. Thank you."),
+        ("operator", "This concludes today's conference."),
+    ])
+    spans = qa_spans(rows)
+    question = next(s for s in spans if s.kind == "analyst")
+    answer = next(s for s in spans if s.kind == "executive")
+    assert question.text.count("Thank you.") == 1
+    assert answer.text.endswith("working together over time.")
+
+
+def test_rebuild_takes_speakers_from_this_run_not_the_verdict_cache(tmp_path):
+    processed, out, voice = tmp_path / "processed", tmp_path / "review", tmp_path / "voice"
+    processed.mkdir()
+    call_id = "acme-fy2026q3-20260801"
+    (processed / f"{call_id}_abc_whisper_full.json").write_text(json.dumps({"segments": _prepared() + _rows()}))
+    label = {**LABEL, "status": "completed", "call_id": call_id, "company": "Acme Devices", "ticker": "ACME",
+             "qa_start": {"segment_index": len(_prepared()), "time": 100.0}, "segments": _rows(),
+             "transcript_path": f"{call_id}_abc_whisper_full.json", "audio_path": None}
+    (processed / f"{call_id}_qa_labels_v1.json").write_text(json.dumps(label))
+    analyze.build_company("ACME", None, processed, out, voice, prices=False)
+    cache = next((out / "sourced" / "cache").glob("*.jsonl"))
+    rows = [json.loads(line) for line in cache.read_text().splitlines()]
+    for row in rows:  # pretend an earlier run named every answer differently
+        row["primary_executive"] = "Someone Else"
+        for turn in row["answer_turns"]:
+            turn["speaker"] = "Someone Else"
+    cache.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    analyze.build_company("ACME", None, processed, out, voice, prices=False)
+    review = json.loads((out / "sourced" / f"{call_id}.json").read_text())
+    assert all("Someone Else" not in (x["executives"] + [x["primary_executive"]]) for x in review["exchanges"])

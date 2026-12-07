@@ -46,7 +46,7 @@ _ANSWER_START = re.compile(
     r"thank you,? \w+\b|thanks,? \w+\b|so,? |well,? |let me|i'll (?:take|start)|first of all)", re.I)
 _ACK = re.compile(r"^(?:yes|yeah|yep|sure|absolutely|okay|ok|right|great question)\b[.,!]?", re.I)
 _MODERATION = re.compile(r"\bnext question\b|\btime for (?:one|a|our) (?:more|last|final)\b|\blast question\b|"
-                         r"\boperator\b|\bmove on to\b", re.I)
+                         r"\boperator\b|\bmove on to\b|\bwraps? up\b|\bjoining us\b|\bconcludes\b", re.I)
 _CLOSING = re.compile(r"\b(?:thanks?|thank you|helpful|great|perfect|appreciate[ds]?|got it|excellent|awesome|wonderful)\b|"
                       r"^(?:yes|yeah|yep|sure|okay|ok|right|that's it)\b[^.?!]{0,12}[.!]?$", re.I)
 _BARE_THANKS = re.compile(r"^(?:great\.?\s*)?(?:thank you|thanks)(?: very much| so much| a lot)?[.!]?$", re.I)
@@ -289,6 +289,9 @@ def qa_spans(rows: list[dict], roster=None, chapters: list[dict] | None = None) 
 
     roster = roster or Roster()
     stream = sentences(rows)
+    # Whisper sometimes loops on a short phrase ("Thank you. Thank you. Thank you."): keep one.
+    stream = [x for i, x in enumerate(stream)
+              if not (i and len(x.text.split()) <= 4 and x.text.casefold() == stream[i - 1].text.casefold())]
     intros = [(i, found) for i, s in enumerate(stream) if (found := _intro(s))]
     if not intros:
         return []

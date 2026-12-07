@@ -220,7 +220,14 @@ def build_company(ticker: str, llm=None, processed: Path = PROCESSED, out_dir: P
         if progress:
             progress("pairs", {"call_id": item.meta["call_id"], "exchanges": len(item.raws)})
         scorer = ExchangeScorer(llm, item.meta["company"], item.meta["ticker"])
-        exchanges = score_paired(item, scorer, out_dir / "sourced", progress=progress)
+        scored_now = score_paired(item, scorer, out_dir / "sourced", progress=progress)
+        # A cached verdict is reused for an unchanged exchange, but who asked and who answered always
+        # come from this run (speaker naming may have changed since the verdict was cached).
+        raws = {raw.exchange_id: raw for raw in item.raws}
+        exchanges = [x.model_copy(update={
+            "order": raw.order, "analyst": raw.analyst, "firm": raw.firm, "executives": raw.executives,
+            "primary_executive": raw.primary_executive, "question_turns": raw.question_turns,
+            "answer_turns": raw.answer_turns}) for x in scored_now if (raw := raws.get(x.exchange_id))]
         scored.append(ScoredCall(item.meta, exchanges, item.participants, item.transcript_format))
     reports = assemble(scored, MARKET_CSV if MARKET_CSV.exists() else None, origin="sourced", root=ROOT)
     for call_id, review in reports.items():
