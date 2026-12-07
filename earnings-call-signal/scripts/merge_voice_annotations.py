@@ -4,7 +4,6 @@ import argparse
 import csv
 import json
 from pathlib import Path
-import sys
 
 import numpy as np
 from scipy.stats import spearmanr

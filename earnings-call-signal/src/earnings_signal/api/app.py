@@ -20,7 +20,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadF
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pypdf import PdfReader
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from earnings_signal.config import load_config
@@ -30,9 +30,9 @@ from earnings_signal.api.callroom import build_callroom_report
 from earnings_signal.annotation_bundles import export_offline_bundle
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.ingestion.transcripts import import_local_transcript, parse_transcript
-from earnings_signal.models import (AcousticFeature, AgentRun, AnalystQuestion, AudioFile, AuditLog,
+from earnings_signal.models import (AcousticFeature, AgentRun, AudioFile, AuditLog,
                                     Company, DataSource, EarningsCall, EvidenceSpan, HumanReview,
-                                    ManagementAnswer, Signal, Speaker, Transcript, TranscriptSegment,
+                                    Signal, Speaker, TranscriptSegment,
                                     ValidationResult)
 from earnings_signal.models.ids import stable_id
 from earnings_signal.schemas import (CallSchema, CompanySchema, FixtureFile,

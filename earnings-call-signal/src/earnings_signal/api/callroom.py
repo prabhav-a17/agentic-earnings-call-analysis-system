@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from earnings_signal.models import (AcousticFeature, AgentRun, AnalystQuestion, AudioFile,
+from earnings_signal.models import (AcousticFeature, AnalystQuestion, AudioFile,
                                     Company, DataSource, EarningsCall, ManagementAnswer,
                                     Speaker, Transcript, TranscriptSegment)
 
@@ -238,7 +238,6 @@ def build_callroom_report(db: Session, call_id: str, root: Path, model_provider:
                                             "unit": turns[0]["metrics"][metric_name].get("unit")}
         section_summary[name] = {"aligned_turns": len(turns), "management_turns": management_counts[name],
                                  "metrics": metric_rows}
-    agent_runs = db.scalars(select(AgentRun).where(AgentRun.call_id == call_id)).all()
     ticker = company.ticker if company else ""
     ticker_run = _latest_ticker_run(root, ticker, call_id) if ticker else {}
     try:

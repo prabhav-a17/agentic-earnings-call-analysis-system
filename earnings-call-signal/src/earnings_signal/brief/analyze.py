@@ -38,7 +38,6 @@ from earnings_signal.review.schema import MarketContext
 
 ROOT = Path(__file__).resolve().parents[3]
 PROCESSED = ROOT / "data/processed"
-SOURCED_DIR = REVIEW_DIR / "sourced"
 LABELS_SUFFIX = "_qa_labels_v1.json"
 DB_MEASURES = ("speaking_rate", "words_per_minute", "pause_count", "long_pause_count", "average_pause_duration",
                "pitch_mean", "pitch_range", "pitch_variance", "rms_energy", "vocal_energy", "segment_duration")

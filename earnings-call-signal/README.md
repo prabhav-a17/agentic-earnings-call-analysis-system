@@ -1,5 +1,7 @@
 # Earnings Call Signal
 
+To install and run Callroom, the final version of this project, start with the [README at the repository root](../README.md). This file documents every part of the project in detail.
+
 An evidence-supported, company-level earnings-call research system. **The processing, exploratory feature, historical-baseline, sourcing, review, and validation scaffolding exists; the combined research signal is not yet validated against future company performance.** The project tests whether repeatable changes in earnings-call language and voice contain useful out-of-sample information about future returns. It supports human analysts; it is not a lie detector or an autonomous investment system. No API keys or paid services are required for the local pipeline.
 
 ## Earnings Call Review Copilot (the demo product)
