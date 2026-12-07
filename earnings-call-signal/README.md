@@ -1,6 +1,19 @@
 # Earnings Call Signal
 
+To install and run Callroom, the final version of this project, start with the [README at the repository root](../README.md). This file documents every part of the project in detail.
+
 An evidence-supported, company-level earnings-call research system. **The processing, exploratory feature, historical-baseline, sourcing, review, and validation scaffolding exists; the combined research signal is not yet validated against future company performance.** The project tests whether repeatable changes in earnings-call language and voice contain useful out-of-sample information about future returns. It supports human analysts; it is not a lie detector or an autonomous investment system. No API keys or paid services are required for the local pipeline.
+
+## Earnings Call Review Copilot (the demo product)
+
+Pick or upload an earnings call and see, for every analyst question, whether management answered it, with a quote checked against the transcript, plus how each executive departed from their own earlier calls and which topics analysts kept pressing. It runs entirely on one computer with an open-source model (Qwen3 through Ollama, no API key) and falls back to the keyword rules when the model is not running. It makes no prediction about returns.
+
+```bash
+ollama serve                    # in its own tab; install Ollama from ollama.com
+python scripts/run_all.py       # transcripts -> scoring -> evaluation -> app at http://127.0.0.1:8000/app
+```
+
+The evaluation needs no human labels: three open-source models from different families judge every exchange (agreement), a placebo test pairs questions with unrelated answers, and a sampling re-run checks stability. The full guide is in [docs/REVIEW_COPILOT.md](docs/REVIEW_COPILOT.md).
 
 ## Technology stack
 
@@ -46,6 +59,12 @@ python scripts/validate_signals.py
 python scripts/run_dashboard.py         # open http://127.0.0.1:8000
 ```
 
+### PM Callroom view
+
+Start the same local dashboard and open `http://127.0.0.1:8000/callroom`. The Callroom view enriches the bundled NVIDIA Q3 review with transcript turns and aligned audio features from the local SQLite database. It shows cited management takeaways and inline transcript/audio evidence, SEC-reported financial facts with comparable-period changes, all stored Q&A pairs, and per-answer dropdown comparisons against that named executive's earlier management Q&A turns. Audio answer clips play through the local review endpoint when a standardized recording is available. The page also reports processing coverage, recorded runtime/cost, and workflow gaps; it does not display a composite or buy/sell signal.
+
+Historical voice comparisons match transcript speaker names and include only earlier Q&A answers, not prepared remarks. Voice identity is not independently verified, and a baseline is omitted for a feature if no aligned prior observations exist. Treat these as descriptive comparisons for analyst review, not evidence of uncertainty, deception, or future returns. The SEC facts are the bundled dated snapshot; WRDS prices remain an optional manual CSV import.
+
 `requirements.txt` installs the local package, dashboard, research tools, and tests. Whisper and pyannote remain optional: install with `python -m pip install -e '.[transcription]'` or `python -m pip install -e '.[diarization]'` when those local model adapters are needed. Model weights are separate and are not downloaded by package installation.
 
 `initialize_db.py` upgrades a fresh database through checked-in Alembic migrations. For an older unversioned database, make a backup first. The script refuses to stamp automatically; `python scripts/initialize_db.py --stamp-existing` accepts only exact known column layouts: the checked-in initial schema (then upgrades it to head) or the current schema. This adoption check does not compare every database constraint or column type, so preserve the backup and inspect the schema before using it. New schema changes should be added as Alembic revisions and applied with `python scripts/initialize_db.py`.
@@ -81,21 +100,35 @@ The normalized WAV, plots, preview/full Whisper JSON, and timestamp-validation J
 
 `extract_features.py` stores the complete structured local-rule assessments in `data/processed/<call_id>_linguistic_assessments_v1.json`, a text/audio alignment record in `data/processed/<call_id>_text_audio_alignment_v1.json`, and a readable feature summary in `data/outputs/<call_id>_phase4_features_v4.json`. All are local and ignored by Git. On the supplied NVIDIA call it produced 9 linked Q&A assessments, 45 linguistic values, 463 Whisper-segment acoustic measurements, and 32 high-coverage labeled speaker turns with acoustic measurements. The final labeled turn is withheld from aligned acoustic measurement because its matched Whisper timestamp ends beyond the audio duration. Twelve exact text evidence spans were verified; another twelve refer only to the aligned answer-turn time window, not a precise phrase time. The cautious contradiction rule emitted no flags on this call.
 
-The local linguistic agent returns structured JSON with directness, evasiveness, hedging, topic avoidance, a short reasoning summary, exact quote offsets, and confidence fixed at 0.4 to reflect its simple heuristic method. It looks for keyword overlap, hedging and deferral phrases, and whether a numeric question receives a numeric figure. These scores are **exploratory descriptors** and should not be read as a deception or investment judgment. A future LLM adapter must use the same structured schema and pass the exact-quote validator before any evidence is stored.
+The default linguistic agent returns structured assessments from transparent local rules. An optional local Ollama provider can instead use Qwen to assess directness, evasiveness, hedging, topic avoidance, and exact answer evidence. The LLM output is schema-validated, and every evidence quote must be an exact substring of the management answer before it is stored. The model's self-reported confidence is not calibrated. Neither provider assesses deception or investment value. Contradiction detection remains a separate cautious heuristic.
+
+### Optional local Qwen analysis
+
+Install and start [Ollama](https://ollama.com/), and make sure the model is available locally (`ollama pull qwen3.5:9b`). No API key is used. Edit `configs/signal_config.yaml`:
+
+```yaml
+models:
+  linguistic: ollama
+  linguistic_model: qwen3.5:9b
+  ollama_base_url: http://127.0.0.1:11434
+  linguistic_timeout_seconds: 180
+```
+
+Then run the usual local feature command, for example `python scripts/extract_features.py --manifest configs/nvda_local_manifest.json`. Historical transcript imports also use the configured provider through `scripts/import_podscan_transcripts.py`. With the same provider setting, `scripts/calculate_baselines.py --call-id CALL_ID` compares current linguistic features with prior calls assessed by that same method. Re-import and process the historical calls with Qwen first if you want a Qwen-based baseline. The default remains `local_rules` so a fresh checkout works without Ollama. Ollama failures stop the linguistic step visibly; the code does not silently substitute heuristic scores. LLM assessments and feature rows are versioned separately from local-rule runs, which preserves reproducibility. Use the human-readable output to review each assessment before relying on it.
 
 Acoustic features are computed per timed Whisper segment and again for labeled PDF turns that match Whisper words in order with at least 80% coverage. The reported speaker names come from the PDF labels; no voice model has verified speaker identity. Values include duration, words per minute, speaking rate after measured pauses, pause count/length, long pauses (at least 0.5 seconds), RMS and mean-square energy, and exploratory pitch mean/variance/range from sampled voiced windows. Jitter and shimmer are stored as unavailable because reliable voiced-period tracking has not been implemented. A 0.1-second window below 0.015 RMS counts toward a pause; pauses shorter than 0.2 seconds are excluded. The simple pitch method samples at most 20 short frames per turn and must be validated before it contributes to a signal. Synthetic tone features are marked `synthetic_non_speech`; unknown Whisper speakers are marked `speaker_unaligned`; weak or invalid alignments are marked separately.
 
 ### Phase 5 historical baselines
 
-`calculate_baselines.py` computes a per-executive, per-feature mean and sample standard deviation from **one aggregate value per earlier call**. Its z-score is `(current value - historical mean) / historical standard deviation`. The required count and maximum allowable audio-silence change are in `configs/signal_config.yaml`. It uses only earlier calls for the same company, speaker name, and role. A prior transcript and, for acoustic features, its audio must have been collected by the target call date. This conservative cutoff prevents later imports or revised content from silently entering a historical replay; it can also exclude material that was public earlier but imported locally later. Only acoustic values with valid text/audio alignment are eligible. Synthetic non-speech data is excluded.
+`calculate_baselines.py` computes a per-executive, per-feature mean and sample standard deviation from **one aggregate value per earlier call**. Its z-score is `(current value - historical mean) / historical standard deviation`. The required count and maximum allowable audio-silence change are in `configs/signal_config.yaml`. The default uses earlier calls for the same company, speaker name, and role only when the source was available by the target call date and the speaker identity was verified. The ticker research workflow also has a clearly marked exploratory mode that allows retrospective source files and transcript-name matches; it is useful for descriptive review but is not point-in-time evidence. Only acoustic values with valid text/audio alignment are eligible. Synthetic non-speech data is excluded.
 
-The full result is saved as `data/outputs/<call_id>_baselines_<content-hash>.json` and baseline statistics are recorded in `historical_baselines` under stable, revision-aware IDs. Adding an earlier call creates a new record and preserves the old snapshot. Each output row lists source call IDs and quality flags. Prior-call values are eligible only when that call's same-name, same-role speaker identity was manually verified. Missing current values, fewer than three earlier observations, zero variance, a role change, uncertain speaker identity, and an audio-quality shift are explicit. Unverified historical speakers are excluded and flagged; unverified current identity, role changes, incomparable audio, and retrospective sources withhold the z-score and cannot enter signal aggregation. As-of history uses the recorded RSS publication timestamp for podcast audio when available. If audio processing has stripped that metadata, it falls back to the podcast call date and explicitly marks the date as a publication-time proxy; transcript and audio processing preserve existing source and date-quality metadata going forward. Local collection time is used for other sources. Later downloaded immutable podcast media can therefore be used only from its publication time or documented proxy onward. `--retrospective` admits sources that fail this availability check and flags every resulting comparison as `retrospective_source`; it is not a verified live-as-of replay. Current historical coverage consists of three earlier calls with speaker-labeled transcripts. Whisper transcripts from the other calls do not identify executives and are excluded from executive baselines.
+The full result is saved as `data/outputs/<call_id>_baselines_<content-hash>.json` and baseline statistics are recorded in `historical_baselines` under stable, revision-aware IDs. Adding an earlier call creates a new record and preserves the old snapshot. Each output row lists source call IDs and quality flags. Missing current values, fewer than three earlier observations, zero variance, a role change, uncertain speaker identity, and an audio-quality shift are explicit. Historical sources downloaded after the target call are excluded by default; `--retrospective` includes them but marks every resulting comparison as retrospective. `--allow-transcript-name-baseline` permits exploratory matching by transcript speaker name and role when voice identity is not verified. These options can expose descriptive averages and z-scores, but the signal engine continues to block comparisons with unverified identity or retrospective source flags. The default availability check uses recorded RSS publication time for podcast audio when available and local collection time for other sources.
 
 The [Podscan NVIDIA podcast page](https://podscan.fm/podcasts/nvidia-corp-earnings-call-podcast-nvda) links a public Castify RSS feed. `import_podscan_history.py` reads that feed, accepts only exact NVIDIA call titles and media URLs under the expected podcast path, excludes the target Q3 call, and downloads MP3s atomically with a 250 MB per-file cap. The current archive contains **29 older audio entries, 28 distinct fiscal quarters, 940,324,858 bytes**. One FY2024 Q2 quarter has two uploads; the alternate is marked `duplicate_candidate`. One FY2020 Q2 listing has a date inconsistent with its fiscal quarter and is quarantined as `date_anomaly`. One Q4 FY2026 RSS length was stale; its actual 63.9 MB download is retained with `rss_length_mismatch`. These warnings are never treated as feature observations. The download index with hashes and URLs is under ignored `data/processed/`, and source records are in SQLite.
 
 The fetched RSS snapshot is retained locally at `data/raw/podscan/nvda_feed_20261126.xml` for reproducibility. Each episode has a completed `AgentRun` with input/output references; failures are recorded with bounded retries from `processing.max_retries`.
 
-Podscan's public Q2 transcript is still marked as processing, so `import_podscan_transcripts.py` pairs the three newest older audio calls with separately sourced NVIDIA-hosted FactSet corrected PDFs listed in `configs/nvda_history_transcripts.json`. It stores 33, 34, and 45 parsed turns and 50, 45, and 70 linguistic feature values for FY2027 Q2, FY2027 Q1, and FY2026 Q4 respectively. The PDFs have reproduction restrictions and remain local. Pairing is by company and fiscal quarter; a voice-level match to each MP3 has not yet been verified. `process_podscan_history.py --transcribe` locally processed 27 eligible recordings with Whisper and audio checks. The updated path also persists timestamped Whisper segments and per-turn acoustic features for audio-only calls, while leaving speaker identity unknown and excluding those values from executive baselines. Rerun the command to populate those database rows. The alternate FY2024 Q2 upload and anomalous FY2020 Q2 listing remain excluded from this processing run.
+Podscan's public Q2 transcript is still marked as processing, so `import_podscan_transcripts.py` pairs the three newest older audio calls with separately sourced NVIDIA-hosted FactSet corrected PDFs listed in `configs/nvda_history_transcripts.json`. It stores 33, 34, and 45 parsed turns and 50, 45, and 70 linguistic feature values for FY2027 Q2, FY2027 Q1, and FY2026 Q4 respectively. The PDFs have reproduction restrictions and remain local. Pairing is by company and fiscal quarter; a voice-level match to each MP3 has not yet been verified. `process_podscan_history.py --transcribe` locally processed 27 eligible recordings with Whisper and audio checks. Text-aligned turns from named transcripts can be included in the exploratory baseline but remain marked as voice-unverified. The alternate FY2024 Q2 upload and anomalous FY2020 Q2 listing remain excluded from this processing run.
 
 ### Phase 6 company signal
 
@@ -273,6 +306,32 @@ Outputs are `data/processed/<call_id>_qa_labels_v1.json` (segments, intervals, e
 
 Limitations: labels are unverified until a person checks the review file and listens to clips. Speaker identity comes from text cues, not voices. In a rules-only check of the KO and NEE Q3 2026 calls, 16 of 18 intervals began and ended with executive speech by transcript text; one still ended with an analyst's follow-up and one was attributed to the wrong executive. Rules name few executives (`unidentified_executive` groups several voices), which limits per-speaker clip caps. With `claude-haiku-5-5` on the same calls, role agreement with the rules was 0.62 (KO) and 0.45 (NEE); most disagreements are segments the LLM calls executive and the rules call mixed or analyst, and neither side has been checked against a human labeling. Episode chapters and participant lists are publisher-provided and can be incomplete; the KO chapters omit the last questioner.
 
+### More calls and executive-answer features
+
+Every call in a company's feed (not just the newest) can be downloaded, transcribed and labeled, then reduced to per-call features of executive Q&A answers only:
+
+```bash
+python scripts/source_earnings_calls.py KO:Coca-Cola MSFT:Microsoft --max-calls 20 --skip-transcription
+python scripts/transcribe_calls.py                     # Whisper base, about 2 min per hour of audio on an M2 Pro CPU
+python scripts/label_qa_speakers.py --ticker KO --ticker MSFT --all-calls --skip-existing   # rules only; add --llm to use the API
+python scripts/export_answer_features.py --unit company   # -> data/processed/answer_features/answer_features_company.csv
+```
+
+`transcribe_calls.py` processes calls without a transcript round-robin, newest first per company, so an interrupted run still leaves recent calls for every company. `label_qa_speakers.py` now uses rules unless `--llm` is passed.
+
+`export_answer_features.py` writes one row per call (`--unit company`, all executive answer speech pooled) or per named executive (`--unit executive`), keyed by `call_id`:
+- Voice, after normalizing each interval's gain so re-encoding does not shift levels: `pause_rate` (pauses per minute), `mean_pause_seconds`, `speech_rate` (words per minute of non-pause time), `pitch_mean_hz` (median), `pitch_variability_st` (robust spread in semitones), `energy_variability_db`. Raw loudness and silence fraction are left out.
+- Language: `hedges_per_100_words` (fixed list in `features/qa_language.py`), `numeric_questions_unanswered_share` (number-seeking analyst questions whose answer has no number), `question_answer_overlap` (content-word Jaccard).
+- Controls: answer seconds and words, call length, silence fraction, audio warning count, label method.
+
+It also writes every question/answer exchange to `data/processed/answer_features/<call_id>_exchanges_<unit>.json` and a readable report to `data/outputs/<call_id>_answer_insights_<unit>.md`, with two rule-based insights and their supporting sentences:
+- **Topic shift:** the topics the analyst asked about (from a fixed financial topic list, plus the question's key terms), the share of answer words in sentences touching them, the adjacent topics the rest of the answer covers, and on- and off-topic example sentences. The call-level column is `on_topic_share`.
+- **Certainty framing:** each answer sentence is counted as conditional ("may", "if", "subject to", "visibility is limited"), hedged ("I think", "probably"), committed ("we will", "we are confident", "on track"), mixed (conditional and committed) or plain, with the matched phrases and examples. Call-level columns: `conditional_sentence_share`, `hedged_sentence_share`, `committed_sentence_share`.
+
+These describe wording only; they are not a deception or evasion score.
+
+Limitations: Castify feeds list participants for only the newest 1-2 episodes per company, so older calls cannot be attributed to named executives from text; `--unit company` therefore mixes whoever answered. In rules-only mode analyst questions are often missed on calls without participant lists, which leaves the question-based language features sparse; when the rules label the start of an answer as analyst speech, that text ends up in the question. The pitch tracker is a coarse autocorrelation estimate (20 frames per second of audio) and pitch values are approximate. The CSV joins to the volatility study by `call_id`; that study currently reads acoustic features for transcript-aligned management turns from SQLite.
+
 ## Architecture and project layout
 
 ```text
@@ -414,3 +473,176 @@ These workstreams can proceed independently once the team agrees on the annotati
 3. Before changing the signal, write down the target label, grouping/split strategy, exclusions, and metrics. Keep experiments reproducible and report negative results.
 4. Add focused tests alongside new behavior, then run the suite with `python -m pytest -q` before submitting a PR. Existing fixture tests require no API keys; Whisper model weights and provider integrations are optional.
 5. In the PR description, state what changed, commands run, data used, known limitations, and whether the change affects existing stored records. Never claim predictive performance from the current small/retrospective sample.
+# Ticker-in research workflow
+
+The local dashboard now includes `/research`, a ticker-in workflow for discovering
+public podcast feeds, importing recent call audio, checking/transcribing recordings,
+extracting the existing transcript and acoustic features, and leaving reviewable
+artifacts. Start it with `python scripts/run_dashboard.py`, then open
+`http://127.0.0.1:8000/research`. It is intentionally bound to localhost.
+
+The research page defaults to one call, shows live step output, prevents duplicate
+runs for a ticker while one is active, and presents per-feature current values,
+historical comparisons, Q&A evidence, and data-quality notes. The ticker workflow
+uses clearly labeled retrospective source availability and transcript-name matching
+to make descriptive comparisons available when sources were collected after the call
+and voice identity is unverified. These are exploratory descriptions; no composite
+score or company direction is generated in that workflow.
+Local Whisper can take several minutes per long recording on CPU. A run may finish
+with partial status when an old database row points to missing audio; that warning
+must be resolved before treating call coverage as complete.
+
+Equivalent CLI:
+
+```bash
+python scripts/run_ticker_agent.py NVDA --company-name NVIDIA --max-calls 6
+```
+
+The run manifest records discovery and processing steps under `data/outputs/`.
+Feed discovery is incomplete and may miss calls. Whisper is local and optional;
+`--transcribe-all` requires `data/models/base.pt`. The pipeline preserves source
+provenance and quality warnings. Claims should be treated as verified only when a
+review artifact links them to exact source evidence; a transcript-only quote check
+does not establish that an external business claim is true.
+
+## Exploratory audio-feature / volatility study
+
+The study compares call-level management-turn acoustic features already stored in
+SQLite with changes in realized volatility. It does not fit a predictive model and
+does not generate positive/negative company directions.
+
+First prepare an authorized WRDS daily price export as described in
+[`docs/WRDS_PRICE_EXPORT.md`](docs/WRDS_PRICE_EXPORT.md), then run:
+
+```bash
+python scripts/run_volatility_research.py \\
+  --prices-csv data/raw/prices/wrds_adjusted_prices.csv \\
+  --timing-evidence data/reference/call_timing_evidence.csv \\
+  --ticker NVDA
+```
+
+`--timing-evidence` is optional, but calls requiring end-time/publication evidence
+will remain ineligible without it. Outcome windows start at the first market close
+strictly after the call's verified public availability plus the configured processing
+latency. For each call the script calculates 20-session pre/post standard deviations
+of daily log returns and the same measure on company/benchmark price ratios. It then
+reports descriptive Spearman associations between management acoustic feature means
+and the change in benchmark-residual volatility. Missing prices, ineligible timing,
+and missing features remain explicit. By default, fewer than eight complete calls is
+marked insufficient for an association summary; even larger samples require
+out-of-sample research before any predictive claim.
+
+Outputs are `data/outputs/volatility_research/volatility_research.json` and `.csv`.
+The return/volatility labels are offline outcomes only and must never be passed into
+live call processing or feature extraction.
+
+## Callroom trader brief (final demo)
+
+One plain-English page per company and call at `http://127.0.0.1:8000/app`. Search any listed
+company. Nothing on the page is simulated: a company whose calls haven't been analyzed yet shows its
+SEC figures and an **Analyze** button that runs the repo's agents on its real calls (below). On each
+analyzed call's page:
+
+- what matters on the call: the guidance change with quotes from both calls, how many questions got a straight answer, the biggest change from the executive's usual, and the questions management didn't answer;
+- the three answers to check first (most dodged, biggest move from the executive's usual voice);
+- every question with its verdict and checked quote, plus all voice and word measures for the answer, ranked by how far each moved from that executive's earlier answers, each with a one-line note written by a local Llama model;
+- each executive on the call against their earlier calls, topics, SEC results, the stock's reaction, and where every part of the page comes from.
+
+```bash
+python scripts/refresh_review_reports.py   # once after pulling: recompute executive comparisons from saved reviews
+ollama pull llama3.1:8b                     # once: the model that writes the short notes
+python scripts/warm_brief_notes.py NVDA     # pre-write the notes for the latest call (add --all-calls for every call)
+python scripts/run_review_app.py            # then open http://127.0.0.1:8000/app
+```
+
+The notes are checked before they are shown (16 words at most, every number must match the data,
+no guesses about feelings, honesty or the stock) and fall back to a template sentence otherwise.
+Without Ollama the page still works with template notes.
+
+Voice measures appear wherever a call's recording was measured (for the NVIDIA transcript library:
+FY2026 Q4 through FY2027 Q3, with Prabhav's 11 stored measures plus Rahil's three volume-normalized
+ones computed from the recording; for podcast-sourced calls: every answer whose recording was found).
+Calls without a measured recording show no voice measures. To rebuild NVIDIA's from the call database:
+
+```bash
+python scripts/export_brief_voice.py --db /path/to/earnings_signal.db --audio-dir /path/to/data/processed
+```
+
+Answer clips play when the standardized recordings (`*_16000hz_mono.wav`) are in `data/processed`
+(or set `BRIEF_AUDIO_DIR`). API: `GET /api/brief/companies?q=`, `GET /api/brief/{ticker}?call_id=`,
+`GET /api/brief/{ticker}/notes?scope=answer:<exchange_id>|executive:<name>`, `GET /api/brief/audio/{call_id}/{exchange_id}`,
+`POST /api/brief/{ticker}/analyze?max_calls=4` and `GET /api/brief/{ticker}/analyze` (progress).
+`POST /api/brief/{ticker}/speakers` with `{"call_id", "exchange_id", "turn", "name"}` names the speaker of one
+answer turn on a podcast-sourced call (`"name": null` removes the label).
+
+### Analyze any company
+
+The Analyze button (or the same steps by hand) runs, on this computer:
+
+1. **Find** - Rahil's sourcing agent (`scripts/source_earnings_calls.py TICKER:Name --max-calls 4 --transcribe-all`) searches Apple Podcasts for public earnings-call replay feeds, downloads the newest calls and transcribes them with local Whisper;
+2. **Label** - the Q&A labeling agent (`scripts/label_qa_speakers.py --ticker TICKER --all-calls`) finds where the Q&A starts and tags operator, analyst and executive lines;
+3. **Judge** - `brief.analyze` re-cuts the Q&A at sentence level (Whisper rows ignore speaker changes), takes analyst names and firms from the operator's introductions and the publisher's episode notes, names the executive answering (see "Who is speaking" below), and scores every exchange with the same Qwen judge and quote check as the transcript library;
+4. **Measure** - voice measures per answer from the recording (the audio pipeline's acoustic code plus Rahil's measures), history from the company's earlier sourced calls, and the stock's move from daily closing prices.
+
+Before the first run: `pip install -e ".[transcription]"`, `python scripts/download_whisper_model.py`
+(or copy `data/models/base.pt`), and `ollama pull qwen3:8b` with `ollama serve` running (without it the
+answers are judged by the keyword rules, and the page says so). Set `SEC_USER_AGENT="Your Name you@email"`
+so SEC EDGAR accepts the live figure requests. A new company takes roughly 30-40 minutes the first time
+(downloading and transcribing three or four hour-long calls); after that its page loads instantly. Results
+go to `data/outputs/review/sourced/` and `data/processed/brief_voice/`. When the transcript library already
+has a call, the library's version is shown instead of the podcast one.
+
+How well the podcast path matches published transcripts (`python scripts/validate_sourced_calls.py --ticker NVDA`,
+five NVIDIA calls FY2026 Q3 - FY2027 Q3 against the transcript library): 43 of 44 exchanges found (median
+answer word overlap 0.92), all 43 firms right, analyst names right on 42 (the other is a Whisper spelling of
+an analyst the publisher didn't list). Every one of the 45 answers got a speaker and all 45 are right: 2
+named for certain (hand-offs) and 43 best guesses (35 from voice, 7 from whom the analyst addressed, 1 from
+the speaker referring to the other executive). With the median pitch and no "other executive" rule, 36 of 45
+were named, all right, and 9 were left as "Management". `--processed DIR` points the script at a folder of
+labeled podcast calls other than `data/processed`.
+
+**Who is speaking.** A podcast recording doesn't say who is talking, so each answer gets one of three labels:
+
+1. *Named* (certain): someone says the name. A hand-off ("I'll turn it over to Colette", "Harvey, anything to
+   add?") names whoever speaks next, and an executive who introduces themselves ("This is Colette.") names
+   themselves.
+2. *Best guess* (marked "best guess" on the page, with the reason on hover): nothing states it, but something
+   points to one person. In order: the analyst addressed that executive by name and this is the first answer;
+   the speaker refers to the call's other executive as someone else ("Let me start, and Satya can add", so
+   it's Amy Hood); the voice's pitch clearly matches that executive's samples from the company's calls; or only
+   one executive is known to be on the call. A guess never names someone the speaker referred to as someone
+   else. Pitch is used only when, across the company's calls, pitch matches agree with whom analysts
+   addressed by name.
+3. *Management*: nothing points to anyone.
+
+Pitch here is each 20-second chunk's 20th-percentile pitch, not its median: on phone-quality audio a low
+voice's fundamental is faint and the tracker often lands an octave up. With the median, Satya Nadella's Q&A
+answers measured 165-213 Hz against Amy Hood's 205-216, and pitch matches agreed with whom analysts addressed
+only 2 of 5 times; with the 20th percentile (122-140 Hz against 180-190) they agree 4 of 4, and the three
+answers guessed from "the other executive" agree with the voice as well. Microsoft's five calls now have 1
+named answer, 33 best guesses and 3 left as "Management" out of 37.
+
+On a podcast-sourced call, "Who is this?" next to any answer's speaker lets the reader pick the person (or type a
+name, or say "not sure"). Labels are saved in `data/processed/brief_speakers/<TICKER>.json` and count as
+certain names. Only certain names build a person's usual: a best-guess answer is compared with the guessed
+person's usual from answers known to be theirs, and voices of answers left as "Management" aren't compared
+with anything. Voice samples for pitch matching likewise come only from named stretches (the episode's chapter
+markers for the prepared remarks, hand-offs, introductions and labels), so analyzing a company again after
+labeling some answers can improve its guesses.
+
+To redo the judging and measuring for a company already downloaded (after a code update, or to re-judge with
+Qwen), without downloading or transcribing again: `python scripts/build_sourced_briefs.py --ticker MSFT`.
+
+Prices: Yahoo Finance daily closes (Stooq as a fallback), cached in `data/processed/prices/`. The window
+starts at the last close before the earnings release went out, using the time the company filed the release
+with the SEC (8-K, Item 2.02; EDGAR stamps it in UTC, converted to New York time): after the 4 PM close it runs from that day's close to the next; before the open,
+from the day before's close to that day's. When the filing time isn't available, it runs from the last close
+before the call date to the first close after it. SPY over the same window is the market's move. Descriptive only.
+
+Quarter labels: each call is labeled with the fiscal quarter its company's 10-Q / 10-K says it reported (the
+filing period that ended in the 100 days before the call) and the calendar months that quarter spans, e.g.
+"Q1 FY2027 (Jul-Sep 2026)" for Microsoft's October 2026 call. When that quarter's own filing isn't in SEC's data
+yet (NVIDIA's Q3 FY2027 10-Q wasn't, three weeks after its November 17, 2026 call), the call is labeled with the
+quarter after the last one filed, and the page says so. SEC figures on a call's page are for that quarter,
+with changes against the same quarter a year earlier and the quarter right before; a fourth quarter, which
+companies report only inside the 10-K, is the full year minus the first nine months.

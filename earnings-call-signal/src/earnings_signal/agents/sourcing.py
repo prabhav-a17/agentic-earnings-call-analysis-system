@@ -518,6 +518,8 @@ def import_company(sessions: sessionmaker[Session], result: dict, raw_dir: Path,
     ticker, decided_by = result["ticker"], result["decided_by"]
     records = []
     for index, episode in enumerate(result["selected_episodes"]):
+        print(f"[{ticker}] episode {index + 1}/{len(result['selected_episodes'])}: "
+              f"{episode.get('fiscal_quarter') or episode.get('title')}", flush=True)
         call_id = call_id_for(ticker, episode)
         record = {"call_id": call_id, "fiscal_quarter": episode["fiscal_quarter"], "title": episode["title"],
                   "source_url": episode["url"], "published": episode["published"],
@@ -542,6 +544,7 @@ def import_company(sessions: sessionmaker[Session], result: dict, raw_dir: Path,
                           bytes=path.stat().st_size, sha256=digest)
 
             def quality_check():
+                print(f"[{ticker}] checking audio quality", flush=True)
                 standard, quality, _ = process_registered_audio(
                     sessions, audio_id, path, processed_dir, output_dir, audio_settings.target_sample_rate,
                     audio_settings.minimum_duration_seconds, audio_settings.maximum_silence_fraction)
@@ -559,6 +562,7 @@ def import_company(sessions: sessionmaker[Session], result: dict, raw_dir: Path,
                 audio.quality_metrics = {**(audio.quality_metrics or {}),
                                          "call_length_ok": record["quality"]["call_length_ok"]}
             if transcriber is not None and (index == 0 or transcribe_all):
+                print(f"[{ticker}] running local Whisper transcription; this can take several minutes", flush=True)
                 record["transcription"] = _transcribe(sessions, call_id, audio_id, standard, quality,
                                                       processed_dir, transcriber, run_token, max_retries)
             else:

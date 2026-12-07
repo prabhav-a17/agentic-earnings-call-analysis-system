@@ -1,7 +1,7 @@
 """Discover and optionally import all older NVIDIA earnings-call MP3s from Podscan's public RSS link."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import timezone
 from hashlib import sha256
 import json
 from pathlib import Path

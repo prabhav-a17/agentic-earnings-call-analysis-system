@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from earnings_signal.schemas import DiarizationResult
+    from earnings_signal.schemas import DiarizationResult, LinguisticAssessment, TranscriptSegmentSchema
 
 
 class TranscriptProvider(ABC):
@@ -26,6 +26,15 @@ class DiarizationProvider(ABC):
     @abstractmethod
     def diarize(self, audio_path: str | Path) -> "DiarizationResult":
         """Return anonymous voice turns; never infer a real person's name or job role."""
+
+
+class LinguisticProvider(ABC):
+    model_version: str
+
+    @abstractmethod
+    def assess_answer(self, question: "TranscriptSegmentSchema",
+                      answer: "TranscriptSegmentSchema") -> "LinguisticAssessment":
+        """Assess answer communication patterns and cite exact answer text."""
 
 
 class MarketDataProvider(ABC):

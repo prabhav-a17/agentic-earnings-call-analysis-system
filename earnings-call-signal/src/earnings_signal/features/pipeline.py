@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 import json
 from sqlalchemy.orm import Session, sessionmaker
 
-from earnings_signal.agents.linguistic import assess_answer, detect_potential_inconsistencies
+from earnings_signal.agents.linguistic import detect_potential_inconsistencies
 from earnings_signal.features.acoustic import UNITS, extract_turn_features
 from earnings_signal.features.alignment import align_turns_to_transcription
 from earnings_signal.models import (
@@ -16,7 +16,8 @@ from earnings_signal.models import (
     Speaker,
 )
 from earnings_signal.models.ids import stable_id
-from earnings_signal.providers.interfaces import DiarizationProvider
+from earnings_signal.providers.interfaces import DiarizationProvider, LinguisticProvider
+from earnings_signal.providers.linguistic import LocalRulesLinguisticProvider
 from earnings_signal.schemas import DiarizationResult, TranscriptSegmentSchema, TranscriptionResult
 from earnings_signal.validation.evidence import verify_evidence_span
 
@@ -25,7 +26,8 @@ LINGUISTIC_VERSION = "local_rules_v1"
 ACOUSTIC_VERSION = "numpy_fft_v1"
 
 
-def run_linguistic_only(sessions: sessionmaker[Session], call_id: str) -> dict[str, int]:
+def run_linguistic_only(sessions: sessionmaker[Session], call_id: str,
+                        linguistic_provider: LinguisticProvider | None = None) -> dict[str, int]:
     """Extract Q&A features when a historical transcript exists without timed audio."""
     with sessions() as db:
         source = db.scalar(select(Transcript).where(Transcript.call_id == call_id,
@@ -33,7 +35,7 @@ def run_linguistic_only(sessions: sessionmaker[Session], call_id: str) -> dict[s
         if source is None:
             raise ValueError("source transcript must be imported first")
         source_id = source.id
-    _run_linguistic(sessions, call_id, source_id)
+    _run_linguistic(sessions, call_id, source_id, linguistic_provider)
     with sessions() as db:
         count = db.scalar(select(func.count()).select_from(LinguisticFeature).where(
             LinguisticFeature.call_id == call_id)) or 0
@@ -91,25 +93,34 @@ def persist_transcription(
         return transcript_id, [_schema(row) for row in rows]
 
 
-def _run_linguistic(sessions: sessionmaker[Session], call_id: str, pdf_transcript_id: str) -> None:
-    run_id = stable_id("agent_run", call_id, pdf_transcript_id, LINGUISTIC_VERSION)
-    with sessions.begin() as db:
+def _run_linguistic(sessions: sessionmaker[Session], call_id: str, pdf_transcript_id: str,
+                    linguistic_provider: LinguisticProvider | None = None) -> list[dict]:
+    provider = linguistic_provider or LocalRulesLinguisticProvider()
+    version = provider.model_version
+    run_id = stable_id("agent_run", call_id, pdf_transcript_id, version)
+    with sessions() as db:
         if db.get(AgentRun, run_id):
-            return
-        start = datetime.now(timezone.utc)
+            return []
         rows = db.scalars(select(TranscriptSegment).where(TranscriptSegment.transcript_id == pdf_transcript_id).order_by(TranscriptSegment.sequence_number)).all()
         segments = {row.id: _schema(row) for row in rows}
         prepared = [segment for segment in segments.values() if segment.segment_type == "prepared_remarks"]
         answers = [segment for segment in segments.values() if segment.segment_type == "management_answer"]
-        output_refs: list[str] = []
-        assessments = []
         links = db.execute(select(AnalystQuestion.segment_id, ManagementAnswer.segment_id).join(
             ManagementAnswer, ManagementAnswer.question_id == AnalystQuestion.id
         ).where(AnalystQuestion.call_id == call_id)).all()
-        for question_segment_id, answer_segment_id in links:
-            question, answer = segments[question_segment_id], segments[answer_segment_id]
-            assessment = assess_answer(question, answer)
-            assessments.append(assessment)
+    start = datetime.now(timezone.utc)
+    analyses = [(segments[qid], segments[aid], provider.assess_answer(segments[qid], segments[aid]))
+                for qid, aid in links]
+    for _, answer, assessment in analyses:
+        for evidence in assessment.evidence_spans:
+            if not verify_evidence_span(answer.text, evidence.text, evidence.char_start, evidence.char_end):
+                raise ValueError("linguistic agent returned evidence absent from transcript")
+    flags = detect_potential_inconsistencies(prepared, answers)
+    output_refs: list[str] = []
+    with sessions.begin() as db:
+        if db.get(AgentRun, run_id):
+            return
+        for question, answer, assessment in analyses:
             metrics = {
                 "directness": assessment.directness_score,
                 "linguistic_evasiveness": assessment.evasion_score,
@@ -121,19 +132,18 @@ def _run_linguistic(sessions: sessionmaker[Session], call_id: str, pdf_transcrip
                 feature_id = stable_id("linguistic_feature", run_id, answer.id, name)
                 db.add(LinguisticFeature(id=feature_id, call_id=call_id, segment_id=answer.id,
                                          name=name, value=value, unit="score_0_to_1",
-                                         method=LINGUISTIC_VERSION, quality_flag="heuristic_low_confidence",
+                                         method=version,
+                                         quality_flag=("heuristic_low_confidence" if version == LINGUISTIC_VERSION
+                                                       else "llm_evidence_verified"),
                                          agent_run_id=run_id))
                 output_refs.append(feature_id)
             for index, evidence in enumerate(assessment.evidence_spans):
-                if not verify_evidence_span(answer.text, evidence.text, evidence.char_start, evidence.char_end):
-                    raise ValueError("linguistic agent returned evidence absent from transcript")
                 evidence_id = stable_id("evidence", run_id, answer.id, str(index))
                 db.add(EvidenceSpan(id=evidence_id, call_id=call_id, segment_id=answer.id,
                                     exact_text=evidence.text, char_start=evidence.char_start,
                                     char_end=evidence.char_end, start_time=None, end_time=None,
                                     quality_flag="text_verified_audio_time_unavailable"))
                 output_refs.append(evidence_id)
-        flags = detect_potential_inconsistencies(prepared, answers)
         for flag in flags:
             flag_id = stable_id("contradiction", run_id, flag.topic, flag.prepared_segment_id, flag.answer_segment_id)
             db.add(ContradictionFlag(id=flag_id, call_id=call_id, topic=flag.topic,
@@ -142,11 +152,14 @@ def _run_linguistic(sessions: sessionmaker[Session], call_id: str, pdf_transcrip
                                      score=flag.contradiction_score, explanation=flag.explanation,
                                      confidence=flag.confidence, agent_run_id=run_id))
             output_refs.append(flag_id)
-        db.add(AgentRun(id=run_id, call_id=call_id, agent_name="linguistic_local_rules",
-                        model_version=LINGUISTIC_VERSION, code_version="0.1.0", started_at=start,
+        agent_name = "linguistic_local_rules" if version == LINGUISTIC_VERSION else f"linguistic_{version.split(':')[0]}"
+        db.add(AgentRun(id=run_id, call_id=call_id, agent_name=agent_name,
+                        model_version=version, code_version="0.1.0", started_at=start,
                         ended_at=datetime.now(timezone.utc), status="completed", attempt=1,
                         input_refs=[pdf_transcript_id], output_refs=output_refs,
-                        confidence=0.4))
+                        confidence=(round(sum(a.confidence for _, _, a in analyses) / len(analyses), 3)
+                                    if analyses else None)))
+    return [assessment.model_dump() for _, _, assessment in analyses]
 
 
 def _run_acoustic(
@@ -266,6 +279,7 @@ def run_feature_pipeline(
     sessions: sessionmaker[Session], call_id: str, audio_id: str,
     audio_path: str | Path, transcription: TranscriptionResult, audio_source_status: str,
     artifact_dir: str | Path | None = None,
+    linguistic_provider: LinguisticProvider | None = None,
 ) -> dict[str, int]:
     with sessions() as db:
         source = db.scalar(select(Transcript).where(Transcript.call_id == call_id, Transcript.format != "whisper_json"))
@@ -273,27 +287,27 @@ def run_feature_pipeline(
             raise ValueError("source transcript must be imported first")
         source_id = source.id
     model_transcript_id, model_segments = persist_transcription(sessions, call_id, audio_id, transcription)
-    _run_linguistic(sessions, call_id, source_id)
+    provider = linguistic_provider or LocalRulesLinguisticProvider()
+    assessment_outputs = _run_linguistic(sessions, call_id, source_id, provider)
     _run_acoustic(sessions, call_id, audio_id, model_transcript_id, model_segments,
                   Path(audio_path), audio_source_status)
     aligned = _run_aligned_acoustic(sessions, call_id, audio_id, source_id, model_transcript_id,
                                     model_segments, Path(audio_path), audio_source_status,
                                     Path(artifact_dir) if artifact_dir else None)
     if artifact_dir:
-        artifact = Path(artifact_dir) / f"{call_id}_linguistic_assessments_v1.json"
+        Path(artifact_dir).mkdir(parents=True, exist_ok=True)
+        artifact_version = provider.model_version.replace(":", "_").replace("/", "_")
+        artifact = Path(artifact_dir) / f"{call_id}_linguistic_assessments_{artifact_version}.json"
         if not artifact.exists():
             with sessions() as db:
                 source_rows = db.scalars(select(TranscriptSegment).where(TranscriptSegment.transcript_id == source_id)).all()
                 by_id = {row.id: _schema(row) for row in source_rows}
-                pairs = db.execute(select(AnalystQuestion.segment_id, ManagementAnswer.segment_id).join(
-                    ManagementAnswer, ManagementAnswer.question_id == AnalystQuestion.id
-                ).where(AnalystQuestion.call_id == call_id)).all()
-                assessments = [assess_answer(by_id[question], by_id[answer]).model_dump() for question, answer in pairs]
+                assessments = assessment_outputs
                 flags = [flag.model_dump() for flag in detect_potential_inconsistencies(
                     [s for s in by_id.values() if s.segment_type == "prepared_remarks"],
                     [s for s in by_id.values() if s.segment_type == "management_answer"])]
-            artifact.write_text(json.dumps({"method": LINGUISTIC_VERSION, "assessments": assessments,
-                                            "potential_inconsistencies": flags}, indent=2), encoding="utf-8")
+                artifact.write_text(json.dumps({"method": provider.model_version, "assessments": assessments,
+                                                "potential_inconsistencies": flags}, indent=2), encoding="utf-8")
     with sessions() as db:
         def count(model):
             return db.scalar(select(func.count()).select_from(model).where(model.call_id == call_id)) or 0

@@ -22,7 +22,6 @@ from earnings_signal.database import create_db_engine, create_schema, session_fa
 from earnings_signal.models import AudioFile, DataSource, EarningsCall
 from earnings_signal.models import Transcript
 from earnings_signal.features.pipeline import run_audio_only_feature_pipeline, run_feature_pipeline
-from earnings_signal.schemas import TranscriptionResult
 from earnings_signal.transcription.adapters import WhisperAdapter
 from earnings_signal.validation.transcription import validate_transcription_timestamps
 

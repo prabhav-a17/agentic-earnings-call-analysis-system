@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from statistics import mean
 
-from earnings_signal.models import ContradictionFlag, EvidenceSpan, HistoricalBaseline
+from earnings_signal.models import EvidenceSpan
 
 
 BLOCKED_BASELINE_FLAGS = {"role_changed", "speaker_identity_unverified",

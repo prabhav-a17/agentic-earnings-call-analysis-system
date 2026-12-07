@@ -152,7 +152,8 @@ def _pdf_records(raw: str) -> list[dict]:
 
 def _factset_pdf_records(raw: str) -> list[dict]:
     """Parse NVIDIA-hosted FactSet PDFs without treating page furniture as speech."""
-    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    # Some FactSet PDFs extract with doubled spaces ("MANAGEMENT DISCUSSION  SECTION").
+    lines = [re.sub(r"\s+", " ", line).strip() for line in raw.splitlines() if line.strip()]
     participants: dict[str, str] = {}
     section = None
     for index, line in enumerate(lines):
@@ -165,7 +166,8 @@ def _factset_pdf_records(raw: str) -> list[dict]:
         if line == "MANAGEMENT DISCUSSION SECTION":
             break
         next_line = lines[index + 1] if index + 1 < len(lines) else ""
-        if section == "management" and "NVIDIA Corp." in next_line and len(line) < 100:
+        if (section == "management" and len(line) < 100 and "," not in line and "," in next_line
+                and not next_line.startswith("Analyst,")):
             participants[line] = "management"
         elif section == "analyst" and next_line.startswith("Analyst,") and len(line) < 100:
             participants[line] = "analyst"
@@ -203,6 +205,7 @@ def _factset_pdf_records(raw: str) -> list[dict]:
                 re.fullmatch(r"Q[1-4] 20\d{2} Earnings Call", line) or
                 re.fullmatch(r"\d{1,2}-[A-Za-z]{3}-20\d{2}", line) or
                 re.fullmatch(r"\d+", line) or
+                re.fullmatch(r"[A-Z][A-Za-z0-9.,&' -]{1,80} \([A-Z.]{1,6}\)", line) or
                 (len(line) > 20 and set(line) == {"."})):
             continue
         if line.startswith("Operator:"):
@@ -240,7 +243,7 @@ def parse_transcript(raw: str, file_type: str, call_id: str) -> ParsedTranscript
             raise ValueError("JSON transcript must be a list or object")
     elif file_type == "application/pdf":
         records = (_factset_pdf_records(raw) if "CORPORATE PARTICIPANTS" in raw and
-                   "MANAGEMENT DISCUSSION SECTION" in raw else _pdf_records(raw))
+                   re.search(r"MANAGEMENT\s+DISCUSSION\s+SECTION", raw) else _pdf_records(raw))
     elif file_type in {"text/plain", "text/vtt", "application/x-subrip"}:
         records = _line_records(raw, file_type)
     else:

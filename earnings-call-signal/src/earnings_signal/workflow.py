@@ -13,6 +13,7 @@ from earnings_signal.features.pipeline import (run_audio_only_feature_pipeline,
                                                 run_feature_pipeline,
                                                 run_linguistic_only)
 from earnings_signal.models import AudioFile, DataSource, EarningsCall, Transcript
+from earnings_signal.providers.interfaces import LinguisticProvider
 from earnings_signal.schemas import TranscriptionResult
 from earnings_signal.transcription.adapters import WhisperAdapter
 
@@ -77,8 +78,9 @@ def build_batch_commands(call_ids: list[str], retrospective: bool = False,
                          python: str = sys.executable,
                          replay_local_inputs: bool = False,
                          diarization_model: Path | None = None,
-                         process_calls: bool = False, transcribe: bool = False) -> list[list[str]]:
-    """Build the ordered per-call baseline/signal steps and final validation step."""
+                         process_calls: bool = False, transcribe: bool = False,
+                         features_only: bool = False) -> list[list[str]]:
+    """Build per-call processing commands, optionally without experimental scoring."""
     commands: list[list[str]] = []
     if replay_local_inputs:
         process_command = [python, "scripts/process_podscan_history.py", "--transcribe"]
@@ -93,16 +95,21 @@ def build_batch_commands(call_ids: list[str], retrospective: bool = False,
             if diarization_model is not None and not replay_local_inputs:
                 command.extend(["--diarization-model", str(diarization_model)])
             commands.append(command)
-        for script in ("calculate_baselines.py", "generate_signal.py"):
+        scripts = ("calculate_baselines.py",) if features_only else (
+            "calculate_baselines.py", "generate_signal.py")
+        for script in scripts:
             command = [python, f"scripts/{script}", "--call-id", call_id]
             if retrospective:
                 command.append("--retrospective")
+            if features_only and script == "calculate_baselines.py":
+                command.extend(["--retrospective", "--allow-transcript-name-baseline"])
             commands.append(command)
-    validation = [python, "scripts/validate_signals.py"]
-    if returns_csv is not None:
-        validation.extend(["--returns-csv", str(returns_csv),
-                           "--train-fraction", str(train_fraction)])
-    commands.append(validation)
+    if not features_only:
+        validation = [python, "scripts/validate_signals.py"]
+        if returns_csv is not None:
+            validation.extend(["--returns-csv", str(returns_csv),
+                               "--train-fraction", str(train_fraction)])
+        commands.append(validation)
     return commands
 
 
@@ -110,7 +117,7 @@ def process_registered_call(
     sessions: sessionmaker, call_id: str, processed_dir: Path, output_dir: Path,
     target_sample_rate: int, minimum_duration_seconds: float,
     maximum_silence_fraction: float, whisper_checkpoint: Path | None = None,
-    diarization_provider=None,
+    diarization_provider=None, linguistic_provider: LinguisticProvider | None = None,
 ) -> dict:
     """Check all registered audio and optionally derive transcript/audio features."""
     Path(processed_dir).mkdir(parents=True, exist_ok=True)
@@ -164,6 +171,7 @@ def process_registered_call(
                 feature_result = run_feature_pipeline(
                     sessions, call_id, audio.id, standard_path, transcription,
                     feature_audio_status, artifact_dir=processed_dir,
+                    linguistic_provider=linguistic_provider,
                 )
                 feature_mode = "transcript_and_audio"
             else:
@@ -177,7 +185,7 @@ def process_registered_call(
                         transcription_segments=len(transcription.segments),
                         features=feature_result, feature_mode=feature_mode)
         elif has_source_transcript:
-            item["features"] = run_linguistic_only(sessions, call_id)
+            item["features"] = run_linguistic_only(sessions, call_id, linguistic_provider)
             item["feature_mode"] = "transcript_only"
         else:
             item["feature_mode"] = "audio_quality_only"

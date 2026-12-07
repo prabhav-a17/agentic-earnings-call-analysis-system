@@ -1,0 +1,739 @@
+import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { ApiError, useBrief, useLabelSpeaker, useNotes } from "../api/client";
+import type { Brief, BriefExchange, Verdict } from "../api/types";
+import { QuestionDots, scrollToId, TopicBars, VerdictLegend } from "../components/Charts";
+import ExchangeCard, { type Labeler } from "../components/ExchangeCard";
+import { speakerText } from "../components/SpeakerName";
+import LocalNav from "../components/LocalNav";
+import MeasureList from "../components/MeasureList";
+import Financials from "../components/Financials";
+import PendingBrief from "./BriefPending";
+import TickerSearch from "../components/TickerSearch";
+import { Button, PillLink, Skeleton, StateCard, VerdictChip } from "../components/primitives";
+import { callPeriodLabel, dateLabel, pct, plural, quarterLabel, shorten, signedPct, VERDICT_LABEL, VERDICT_MEANING } from "../format";
+import {
+  guidanceFigure,
+  guidanceTitle,
+  headline,
+  plainWarnings,
+  rate,
+  roleChangeNote,
+  subhead,
+  topicSentence,
+  topicStats,
+  usualRate,
+} from "../briefInsights";
+import { gentle, reveal, snappy, stagger } from "../motion/presets";
+
+const SECTIONS = [
+  { id: "summary", label: "Summary" },
+  { id: "start", label: "Start here" },
+  { id: "questions", label: "Q&A" },
+  { id: "people", label: "People" },
+  { id: "topics", label: "Topics" },
+  { id: "numbers", label: "Numbers" },
+];
+
+/* ---------- layout ---------- */
+
+function Section({
+  id,
+  eyebrow,
+  title,
+  intro,
+  children,
+}: {
+  id: string;
+  eyebrow: string;
+  title: string;
+  intro?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-[1080px] scroll-mt-28 px-6 pt-28">
+      <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-80px" }}>
+        <motion.p variants={reveal} className="text-eyebrow flex items-center gap-2">
+          {eyebrow}
+        </motion.p>
+        <motion.h2 variants={reveal} id={`${id}-title`} className="text-display mt-2 max-w-[24ch] text-balance">
+          {title}
+        </motion.h2>
+        {intro && (
+          <motion.div variants={reveal} className="mt-4 max-w-[700px] text-[19px] leading-[1.45] text-ink-2">
+            {intro}
+          </motion.div>
+        )}
+      </motion.div>
+      <div className="mt-10">{children}</div>
+    </section>
+  );
+}
+
+function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <div className={`rounded-[var(--radius-card)] bg-surface ring-1 ring-hairline/60 ${className}`}>{children}</div>;
+}
+
+/* ---------- 1. Summary ---------- */
+
+function CallPicker({ brief, onCall }: { brief: Brief; onCall: (id: string) => void }) {
+  const label = (c: Brief["calls"][number]) => `${callPeriodLabel(c)}${c.call_date ? ` · call on ${dateLabel(c.call_date)}` : ""}`;
+  if (brief.calls.length < 2)
+    return <span className="text-[14px] text-ink-2">{label(brief.calls[0] ?? { ...brief.call, questions: 0, answered: 0, partial: 0, deflected: 0 })}</span>;
+  return (
+    <label className="relative inline-flex items-center">
+      <span className="sr-only">Choose a call</span>
+      <select
+        value={brief.call.call_id}
+        onChange={(event) => onCall(event.target.value)}
+        className="appearance-none rounded-full bg-surface py-1.5 pl-4 pr-9 text-[14px] font-semibold text-ink ring-1 ring-hairline/70 hover:bg-fill focus:outline-none focus:ring-2 focus:ring-gold/60"
+      >
+        {[...brief.calls].reverse().map((c) => (
+          <option key={c.call_id} value={c.call_id}>
+            {label(c)}
+          </option>
+        ))}
+      </select>
+      <svg viewBox="0 0 12 12" className="pointer-events-none absolute right-3.5 size-3 text-ink-2" aria-hidden>
+        <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </label>
+  );
+}
+
+function Hero({ brief, onCall }: { brief: Brief; onCall: (id: string) => void }) {
+  const ref = useRef<HTMLElement>(null);
+  const reduce = useReducedMotion();
+  const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end start"] });
+  const opacity = useTransform(scrollYProgress, [0, 0.95], [1, 0.15]);
+  const y = useTransform(scrollYProgress, [0, 1], [0, -48]);
+  return (
+    <section id="summary" ref={ref} aria-labelledby="summary-title" className="relative scroll-mt-28">
+      <motion.div style={reduce ? undefined : { opacity, y }} className="mx-auto max-w-[980px] px-6 pb-4 pt-14 text-center will-change-transform sm:pt-16">
+        <motion.div variants={stagger(0.08)} initial="hidden" animate="show">
+          <motion.p variants={reveal} className="text-eyebrow">
+            <Link to="/" className="hover:underline">
+              Companies
+            </Link>
+            <span className="mx-2 text-hairline">/</span>
+            {brief.company.name} ({brief.ticker}){brief.company.sector ? ` · ${brief.company.sector}` : ""}
+          </motion.p>
+          <motion.div variants={reveal} className="mt-4 flex justify-center">
+            <CallPicker brief={brief} onCall={onCall} />
+          </motion.div>
+          <motion.h1
+            variants={reveal}
+            id="summary-title"
+            className="mx-auto mt-5 max-w-[17ch] text-balance text-[clamp(38px,5.8vw,68px)] font-bold leading-[1.05] tracking-[-0.034em]"
+          >
+            {headline(brief.summary)}
+          </motion.h1>
+          <motion.p variants={reveal} className="mx-auto mt-6 max-w-[660px] text-pretty text-[21px] leading-[1.42] text-ink-2">
+            {subhead(brief)}
+          </motion.p>
+          {brief.call.period?.months && (
+            <motion.p variants={reveal} className="mt-3 text-[14px] text-ink-3">
+              Results for {brief.call.period.months}, {brief.company.name}'s fiscal {quarterLabel(brief.call.fiscal_quarter)}
+              {brief.call.period.source ? ` (${brief.call.period.source})` : ""}
+              {brief.call.origin === "upload" ? " · uploaded transcript" : brief.call.origin === "sourced" ? " · podcast replay, transcribed by Whisper" : ""}
+            </motion.p>
+          )}
+        </motion.div>
+        <div className="mt-11">
+          <QuestionDots exchanges={brief.exchanges} />
+        </div>
+      </motion.div>
+    </section>
+  );
+}
+
+function Notices({ brief }: { brief: Brief }) {
+  const notes = plainWarnings(brief.warnings);
+  if (brief.call.origin === "sourced")
+    notes.push(
+      "This call was found as a public podcast replay and transcribed on this computer by Whisper, so quotes use the speech-to-text wording and some names are spelled as heard.",
+    );
+  if (brief.data.voice === "none")
+    notes.push("This call's recording hasn't been measured, so voice measures (pace, pauses, pitch, loudness) aren't shown.");
+  else if (brief.data.voice === "mixed") notes.push("Some answers have no voice measures because their part of the recording couldn't be measured.");
+  const guessed = brief.exchanges.filter((x) => x.speaker_status === "guess").length;
+  const unknown = brief.exchanges.filter((x) => x.speaker_status === "unknown" || x.speaker === "Management").length;
+  if (guessed || unknown) {
+    const parts = [
+      guessed ? `${plural(guessed, "answer's speaker is a best guess", "answers' speakers are best guesses")} (marked “best guess”)` : null,
+      unknown ? `${plural(unknown, "answer", "answers")} couldn't be matched to anyone (shown as “Management”, not compared with one person's usual)` : null,
+    ].filter(Boolean);
+    notes.push(
+      `Speakers are named for certain only when someone says the name on the call. ${parts.join("; ")}.` +
+        (brief.call.origin === "sourced" ? " Click “Who is this?” on an answer to name the speaker yourself; the page then compares it with that person's usual." : ""),
+    );
+  }
+  if (brief.scorer.methods.rules_fallback && !notes.some((n) => n.includes("keyword rules")))
+    notes.push(`${plural(brief.scorer.methods.rules_fallback, "question was", "questions were")} judged by simple keyword rules because the AI model wasn't running.`);
+  if (!notes.length) return null;
+  return (
+    <div className="mx-auto mt-8 grid max-w-[860px] gap-2 px-6">
+      {notes.map((note) => (
+        <motion.p
+          key={note}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={gentle}
+          className="rounded-2xl border border-partial/30 bg-partial-tint/60 px-5 py-3 text-[15px] text-partial-ink"
+        >
+          <span className="font-semibold">Heads up: </span>
+          {note}
+        </motion.p>
+      ))}
+    </div>
+  );
+}
+
+function MatterCard({
+  label,
+  figure,
+  title,
+  detail,
+  action,
+  onAction,
+  tone = "neutral",
+}: {
+  label: string;
+  figure?: string | null;
+  title: string;
+  detail: ReactNode;
+  action?: string;
+  onAction?: () => void;
+  tone?: "good" | "bad" | "neutral";
+}) {
+  const dot = { good: "bg-answered", bad: "bg-deflected", neutral: "bg-gold" }[tone];
+  return (
+    <motion.article variants={reveal} className="flex flex-col rounded-[var(--radius-card)] bg-surface p-6 ring-1 ring-hairline/60 sm:p-7">
+      <p className="flex items-center gap-2 text-[13px] font-semibold text-ink-2">
+        <span className={`size-2 rounded-full ${dot}`} aria-hidden />
+        {label}
+      </p>
+      {figure && <p className="mt-4 text-[40px] font-semibold leading-none tracking-[-0.04em] tabular-nums text-navy">{figure}</p>}
+      <h3 className="mt-3 text-[21px] font-semibold leading-[1.25] tracking-[-0.02em]">{title}</h3>
+      <div className="mt-2 text-[15px] leading-[1.5] text-ink-2">{detail}</div>
+      {action && onAction && (
+        <button onClick={onAction} className="mt-auto self-start pt-4 text-[14px] font-semibold text-gold-dark hover:underline">
+          {action} {"›"}
+        </button>
+      )}
+    </motion.article>
+  );
+}
+
+function WhatMatters({ brief, onJump }: { brief: Brief; onJump: (id: string) => void }) {
+  const reduce = useReducedMotion();
+  const g = brief.guidance[0];
+  const r = rate(brief.summary);
+  const usual = usualRate(brief);
+  const top = brief.top_changes[0];
+  const topNotes = useNotes(brief.ticker, brief.call.call_id, `answer:${top?.exchange_id ?? ""}`, Boolean(top));
+  const topNote = top ? topNotes.data?.notes[top.metric] ?? top.note : null;
+  const answersTitle =
+    r == null
+      ? "No questions found"
+      : usual == null
+        ? `${pct(r)} of questions got a full answer`
+        : Math.abs(r - usual) < 0.05
+          ? "About as direct as usual"
+          : r < usual
+            ? "Fewer straight answers than usual"
+            : "More straight answers than usual";
+  const others = brief.takeaways.filter((t) => t.kind !== "guidance" && t.kind !== "topic_claim" && t.statement);
+  return (
+    <section aria-labelledby="matters-title" className="mx-auto max-w-[1080px] px-6 pt-16">
+      <h2 id="matters-title" className="text-[28px] font-semibold tracking-[-0.025em]">
+        What matters on this call
+      </h2>
+      <motion.div
+        variants={stagger(0.07)}
+        initial="hidden"
+        whileInView="show"
+        viewport={{ once: true, margin: "-40px" }}
+        className="mt-6 grid gap-4 md:grid-cols-3"
+      >
+        <MatterCard
+          label="Guidance"
+          figure={g ? guidanceFigure(g) : null}
+          title={g ? guidanceTitle(g) : "No guidance change found"}
+          detail={g?.statement ?? "We didn't find an outlook figure we could compare with the previous call."}
+          tone={g?.status === "raised" ? "good" : g?.status === "lowered" ? "bad" : "neutral"}
+          action={g?.current_quote ? "See the quotes" : undefined}
+          onAction={() => scrollToId("guidance-quotes", reduce)}
+        />
+        <MatterCard
+          label="Straight answers"
+          figure={r != null ? `${brief.summary.answered} of ${brief.summary.questions}` : null}
+          title={answersTitle}
+          detail={
+            usual != null && r != null
+              ? `${pct(r)} got a full answer, vs ${pct(usual)} on ${plural(brief.history.length, "earlier call")}. ${brief.summary.deflected} dodged.`
+              : `${brief.summary.deflected} dodged, ${brief.summary.partial} partly answered.`
+          }
+          tone={usual != null && r != null && r < usual - 0.05 ? "bad" : "neutral"}
+          action="Read every question"
+          onAction={() => scrollToId("questions", reduce)}
+        />
+        <MatterCard
+          label="Biggest change vs usual"
+          figure={top ? top.value_text : null}
+          title={top ? topNote ?? top.name : "Nothing stood out"}
+          detail={
+            top
+              ? `${top.meaning} ${top.name} on question #${top.order} (${speakerText(top.speaker, top.speaker_status)}); their usual is ${top.usual_text}.`
+              : "Every answer stayed within the executive's usual range."
+          }
+          action={top ? "Open that answer" : undefined}
+          onAction={() => top && onJump(top.exchange_id)}
+        />
+      </motion.div>
+
+      {(g?.current_quote || others.length > 0) && (
+        <motion.div
+          id="guidance-quotes"
+          initial={{ opacity: 0, y: 10 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={gentle}
+          className="mt-4 scroll-mt-32 rounded-[var(--radius-card)] bg-surface p-6 ring-1 ring-hairline/60 sm:p-7"
+        >
+          {g?.current_quote && (
+            <div className="grid gap-4 md:grid-cols-2">
+              {[
+                { label: "Last call", q: g.prior_quote },
+                { label: "This call", q: g.current_quote },
+              ].map(({ label, q }) =>
+                q?.text ? (
+                  <figure key={label} className="rounded-2xl bg-gold-tint/60 px-5 py-4">
+                    <p className="text-[12px] font-semibold uppercase tracking-[0.04em] text-gold-dark">{label}</p>
+                    <blockquote className="mt-2 text-[16px] leading-[1.5]">
+                      {"“"}
+                      {q.text}
+                      {"”"}
+                    </blockquote>
+                    <figcaption className="mt-1.5 text-[12px] text-ink-2">{q.speaker}, word for word from the transcript</figcaption>
+                  </figure>
+                ) : null,
+              )}
+            </div>
+          )}
+          {others.length > 0 && (
+            <ul className={`grid gap-2 ${g?.current_quote ? "mt-5 border-t border-hairline/60 pt-4" : ""}`}>
+              {others.map((t) => (
+                <li key={t.statement} className="text-[15px] text-ink">
+                  <span className="font-semibold">Also flagged: </span>
+                  {t.statement}
+                </li>
+              ))}
+            </ul>
+          )}
+        </motion.div>
+      )}
+
+      {brief.open_questions.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={gentle}
+          className="mt-4 rounded-[var(--radius-card)] bg-navy p-6 text-white sm:p-8"
+        >
+          <p className="flex items-center gap-2 text-[13px] font-semibold text-gold">
+            What they didn't answer
+          </p>
+          <ul className="mt-4 grid gap-3">
+            {brief.open_questions.map((q) => (
+              <li key={q.question} className="flex items-start gap-3">
+                <span className="mt-2 size-1.5 shrink-0 rounded-full bg-deflected" aria-hidden />
+                <button onClick={() => onJump(q.exchange_id)} className="text-left text-[17px] leading-[1.4] text-white/90 hover:text-white">
+                  {q.question}
+                  <span className="ml-2 text-[13px] text-white/50">
+                    {q.analyst}
+                    {q.firm ? `, ${q.firm}` : ""} {"›"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </motion.div>
+      )}
+    </section>
+  );
+}
+
+/* ---------- 2. Start here ---------- */
+
+function StartCard({ brief, x, rank, onJump }: { brief: Brief; x: BriefExchange; rank: number; onJump: (id: string) => void }) {
+  const notes = useNotes(brief.ticker, brief.call.call_id, `answer:${x.exchange_id}`, true);
+  const lead =
+    x.measures.find((c) => c.group === "voice" && c.z != null && c.headline !== false) ??
+    x.measures.find((c) => c.headline !== false) ??
+    x.measures[0];
+  const note = lead ? notes.data?.notes[lead.metric] ?? lead.note : null;
+  return (
+    <motion.article variants={reveal} whileHover={{ y: -3 }} transition={snappy} className="flex flex-col rounded-[var(--radius-card)] bg-surface p-6 ring-1 ring-hairline/60">
+      <div className="flex items-center justify-between">
+        <span className="flex size-9 items-center justify-center rounded-full bg-navy text-[15px] font-semibold text-white">{rank}</span>
+        <VerdictChip verdict={x.verdict} />
+      </div>
+      <p className="mt-4 text-[13px] text-ink-2">
+        #{x.order} {"·"} {x.analyst ?? "An analyst"}
+        {x.firm ? ` (${x.firm})` : ""} asked {speakerText(x.speaker, x.speaker_status)}
+      </p>
+      <p className="mt-1.5 text-[17px] font-medium leading-[1.4] tracking-[-0.015em]">{shorten(x.sub_questions[0]?.question ?? x.question, 150)}</p>
+      {lead && (
+        <p className="mt-3 rounded-xl bg-canvas px-3 py-2 text-[14px] leading-[1.45] text-ink">
+          <span className="font-semibold">{lead.group === "voice" ? "How it sounded: " : "How it read: "}</span>
+          {note}
+        </p>
+      )}
+      {lead && (
+        <p className="mt-2 text-[13px] leading-[1.45] text-ink-2">
+          <span className="font-semibold text-ink">What it means: </span>
+          {lead.meaning}
+        </p>
+      )}
+      <div className="mt-auto flex flex-wrap items-center gap-3 pt-5">
+        <button onClick={() => onJump(x.exchange_id)} className="rounded-full bg-navy px-4 py-2 text-[14px] font-semibold text-white hover:bg-navy-2">
+          Read the answer
+        </button>
+        {x.audio_url ? (
+          <audio controls preload="none" src={x.audio_url} className="h-9 w-full" aria-label={`Hear the answer to question ${x.order}`} />
+        ) : (
+          <span className="text-[12px] text-ink-3">Audio plays here once the recording is processed.</span>
+        )}
+      </div>
+    </motion.article>
+  );
+}
+
+function StartHere({ brief, onJump }: { brief: Brief; onJump: (id: string) => void }) {
+  const items = brief.listen_first
+    .map((l) => brief.exchanges.find((x) => x.exchange_id === l.exchange_id))
+    .filter((x): x is BriefExchange => Boolean(x));
+  return (
+    <Section
+      id="start"
+      eyebrow="Start here"
+      title="The three answers to check first"
+      intro="Ranked by how much of the question was dodged and how far the answer moved from that executive's usual voice. If you only have five minutes, read and listen to these."
+    >
+      <motion.div variants={stagger(0.08)} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-40px" }} className="grid gap-4 md:grid-cols-3">
+        {items.map((x, i) => (
+          <StartCard key={x.exchange_id} brief={brief} x={x} rank={i + 1} onJump={onJump} />
+        ))}
+      </motion.div>
+    </Section>
+  );
+}
+
+/* ---------- 3. Q&A ---------- */
+
+const ORDER: Verdict[] = ["deflected", "partial", "answered"];
+
+function Questions({ brief, open, setOpen }: { brief: Brief; open: string | null; setOpen: (id: string | null) => void }) {
+  const roles = useMemo(() => Object.fromEntries(brief.executives.map((e) => [e.name, e.role])), [brief]);
+  const label = useLabelSpeaker(brief.ticker);
+  const people = brief.people ?? brief.executives.filter((e) => e.name !== "Management");
+  // Only podcast-sourced calls can be labeled: a published transcript already names every speaker.
+  const labelerFor = (x: BriefExchange): Labeler | undefined =>
+    brief.call.origin === "sourced"
+      ? {
+          people,
+          save: async (turns, name) => {
+            for (const turn of turns) await label.mutateAsync({ call_id: brief.call.call_id, exchange_id: x.exchange_id, turn, name });
+          },
+        }
+      : undefined;
+  return (
+    <Section
+      id="questions"
+      eyebrow="The Q&A"
+      title="Every question, starting with the ones they dodged"
+      intro="Each card says what the analyst wanted, what management did, and the exact words that prove it. Below that, every voice and word measure for the answer, ranked by how far it moved from that executive's usual."
+    >
+      {brief.exchanges.length === 0 && <StateCard title="No questions found">This transcript had no analyst Q&A we could pair.</StateCard>}
+      {ORDER.map((verdict) => {
+        const items = brief.exchanges.filter((x) => x.verdict === verdict);
+        if (!items.length) return null;
+        return (
+          <div key={verdict} className="mb-16 last:mb-0">
+            <div className="mb-6 flex flex-wrap items-center gap-3">
+              <VerdictChip verdict={verdict} />
+              <h3 className="text-[26px] font-semibold tracking-[-0.025em]">
+                {plural(items.length, "question")} {VERDICT_LABEL[verdict].toLowerCase()}
+              </h3>
+              <p className="w-full text-[16px] text-ink-2">{VERDICT_MEANING[verdict]}</p>
+            </div>
+            <div className="grid gap-4">
+              {items.map((x) => (
+                <motion.div key={x.exchange_id} initial={{ opacity: 0, y: 14 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: "-40px" }} transition={gentle}>
+                  <ExchangeCard
+                    exchange={x}
+                    roles={roles}
+                    expanded={open === x.exchange_id}
+                    onToggle={() => setOpen(open === x.exchange_id ? null : x.exchange_id)}
+                    labeler={labelerFor(x)}
+                    extra={
+                      <>
+                        {x.audio_url && (
+                          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-[16px] bg-[#eef3f9] px-4 py-3">
+                            <span className="text-[13px] font-semibold text-navy">
+                              {x.speaker_status === "unknown" || x.speaker === "Management"
+                                ? "Hear the answer"
+                                : x.speaker_status === "guess"
+                                  ? `Hear the answer (best guess: ${x.speaker})`
+                                  : `Hear ${x.speaker}'s answer`}
+                            </span>
+                            <audio controls preload="none" src={x.audio_url} className="h-9 min-w-[240px] flex-1" aria-label={`Hear the answer to question ${x.order}`} />
+                          </div>
+                        )}
+                        <MeasureList
+                          ticker={brief.ticker}
+                          callId={brief.call.call_id}
+                          scope={`answer:${x.exchange_id}`}
+                          measures={x.measures}
+                          title={
+                            x.speaker_status === "unknown" || x.speaker === "Management"
+                              ? "How this answer compared with earlier answers we couldn't name"
+                              : x.speaker_status === "guess"
+                                ? `How this answer compared with ${x.speaker}'s usual (if it is ${x.speaker.split(" ")[0]})`
+                                : `How this answer compared with ${x.speaker}'s usual`
+                          }
+                          who={x.speaker}
+                        />
+                      </>
+                    }
+                  />
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </Section>
+  );
+}
+
+/* ---------- 4. People ---------- */
+
+function People({ brief }: { brief: Brief }) {
+  const cards = brief.executive_cards;
+  return (
+    <Section
+      id="people"
+      eyebrow="The executives"
+      title="How each executive answered compared with their usual"
+      intro="Their answers on this call against their own earlier calls, every measure ranked by how far it moved. A big change is a reason to listen closely, not proof of anything."
+    >
+      {cards.length === 0 ? (
+        <StateCard title="No executive answers found" />
+      ) : (
+        <motion.div
+          variants={stagger(0.08)}
+          initial="hidden"
+          whileInView="show"
+          viewport={{ once: true, margin: "-60px" }}
+          className={`grid items-start gap-5 ${cards.length > 1 ? "lg:grid-cols-2" : "max-w-[760px]"}`}
+        >
+          {cards.map((card) => {
+            const role = roleChangeNote(brief.warnings, card.name);
+            return (
+              <motion.article key={card.name} variants={reveal} className="rounded-[var(--radius-card)] bg-surface p-6 ring-1 ring-hairline/60 sm:p-7">
+                <h3 className="text-[22px] font-semibold tracking-[-0.02em]">{card.name}</h3>
+                <p className="text-[14px] text-ink-2">
+                  {card.role ?? card.title ?? "Executive"} {"·"} main responder on {plural(card.questions_led, "question")}
+                  {card.dodged ? `, dodged ${card.dodged}` : ""}
+                </p>
+                {role && <p className="mt-3 rounded-xl bg-partial-tint/60 px-3 py-2 text-[13px] text-partial-ink">{role}</p>}
+                {card.guessed ? (
+                  <p className="mt-3 rounded-xl bg-fill px-3 py-2 text-[13px] text-ink-2">
+                    {card.guessed === card.answers
+                      ? `Every answer here is a best guess that ${card.name.split(" ")[0]} was speaking.`
+                      : `${card.guessed} of these ${card.answers} answers are best guesses that ${card.name.split(" ")[0]} was speaking.`}{" "}
+                    Their usual counts only answers known to be theirs.
+                  </p>
+                ) : null}
+                <div className="mt-5">
+                  <MeasureList
+                    ticker={brief.ticker}
+                    callId={brief.call.call_id}
+                    scope={`executive:${card.name}`}
+                    measures={card.measures}
+                    title="This call vs their earlier calls"
+                    subject="This call"
+                    who={card.name}
+                  />
+                </div>
+              </motion.article>
+            );
+          })}
+        </motion.div>
+      )}
+    </Section>
+  );
+}
+
+/* ---------- 5. Topics ---------- */
+
+function Topics({ brief }: { brief: Brief }) {
+  const stats = topicStats(brief.exchanges);
+  return (
+    <Section id="topics" eyebrow="Topics" title="What analysts asked about" intro={topicSentence(stats)}>
+      {stats.length > 0 && (
+        <Card className="p-6 sm:p-8">
+          <TopicBars topics={stats} />
+          <div className="mt-6 border-t border-hairline/60 pt-4">
+            <VerdictLegend note="A question can touch more than one topic." />
+          </div>
+        </Card>
+      )}
+    </Section>
+  );
+}
+
+/* ---------- 6. Numbers ---------- */
+
+function Numbers({ brief }: { brief: Brief }) {
+  const f = brief.financials;
+  const m = brief.market;
+  return (
+    <Section id="numbers" eyebrow="The numbers" title="Reported results and how the stock reacted">
+      <Financials f={f} months={brief.call.period?.months ?? null} />
+
+      <div className="mt-12">
+        <p className="mb-4 flex items-center gap-2 text-[17px] font-semibold tracking-[-0.015em]">
+          The stock after the call
+        </p>
+        {m.available && m.reaction_return != null ? (
+          <>
+            <motion.div variants={stagger(0.06)} initial="hidden" whileInView="show" viewport={{ once: true }} className="grid gap-4 sm:grid-cols-3">
+              {[
+                { label: `${m.ticker ?? brief.ticker}`, value: m.reaction_return },
+                { label: `The market (${m.benchmark ?? "SPY"})`, value: m.benchmark_return },
+                { label: `${m.ticker ?? brief.ticker} vs the market`, value: m.excess_return },
+              ].map((item) => (
+                <motion.div key={item.label} variants={reveal} className="rounded-[var(--radius-tile)] bg-surface p-5 ring-1 ring-hairline/60">
+                  <p className="text-[13px] font-medium text-ink-2">{item.label}</p>
+                  <p className={`mt-2 text-[34px] font-semibold leading-none tracking-[-0.035em] tabular-nums ${(item.value ?? 0) >= 0 ? "text-answered" : "text-deflected-ink"}`}>
+                    {signedPct(item.value)}
+                  </p>
+                </motion.div>
+              ))}
+            </motion.div>
+            <p className="mt-3 max-w-[760px] text-[12px] leading-relaxed text-ink-3">
+              {m.anchor_close_date && m.reaction_end_date ? `${dateLabel(m.anchor_close_date)} close to ${dateLabel(m.reaction_end_date)} close. ` : ""}
+              {m.note && m.note.startsWith("From the last close") ? m.note.replace(" Descriptive only.", "") + " " : "From the last close before the call to the next close. "}
+              This shows what happened, not a prediction: a few calls from one company are far too few to say whether dodging questions moves a
+              stock.{m.source ? ` Source: ${m.source}.` : ""}
+            </p>
+          </>
+        ) : (
+          <p className="text-[15px] text-ink-2">{m.note || "No price data for this call on this computer yet."}</p>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/* ---------- 8. Next ---------- */
+
+function Next({ brief }: { brief: Brief }) {
+  return (
+    <section className="mx-auto max-w-[1080px] px-6 pt-28">
+      <div className="relative rounded-[28px] bg-navy px-6 py-14 text-center text-white sm:px-14">
+        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+          <div className="absolute -right-24 -top-24 size-80 rounded-full bg-gold/20 blur-3xl" />
+        </div>
+        <h2 className="text-display relative">Look up another company</h2>
+        <p className="relative mx-auto mt-3 max-w-[520px] text-[17px] text-white/70">Any listed company. If we haven't analyzed it yet, one click finds its calls and does it.</p>
+        <div className="relative mx-auto mt-8 max-w-[560px]">
+          <TickerSearch showSuggestions={false} />
+        </div>
+        {brief.analyzed && (
+          <Link to={`/analyze?ticker=${encodeURIComponent(brief.ticker)}&company=${encodeURIComponent(brief.company.name)}`} className="relative mt-6 inline-block text-[15px] font-semibold text-gold hover:underline">
+            Add another {brief.ticker} call {"›"}
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ---------- page ---------- */
+
+function BriefSkeleton() {
+  return (
+    <div className="mx-auto max-w-[980px] px-6 pt-16 text-center" aria-label="Loading">
+      <Skeleton className="mx-auto h-4 w-72" />
+      <Skeleton className="mx-auto mt-5 h-8 w-56 rounded-full" />
+      <Skeleton className="mx-auto mt-6 h-14 w-[80%] rounded-2xl" />
+      <Skeleton className="mx-auto mt-3 h-14 w-[55%] rounded-2xl" />
+      <Skeleton className="mx-auto mt-7 h-6 w-[60%]" />
+      <div className="mt-12 flex justify-center gap-3">
+        {Array.from({ length: 8 }, (_, i) => (
+          <Skeleton key={i} className="size-11 rounded-full" />
+        ))}
+      </div>
+      <div className="mt-16 grid gap-4 text-left md:grid-cols-3">
+        {Array.from({ length: 3 }, (_, i) => (
+          <Skeleton key={i} className="h-[220px] rounded-[var(--radius-card)]" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function BriefPage() {
+  const { ticker = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const callId = params.get("call");
+  const symbol = ticker.toUpperCase();
+  const reduce = useReducedMotion();
+  const { data: brief, error, isPending, isPlaceholderData, refetch } = useBrief(symbol, callId);
+  const [open, setOpen] = useState<string | null>(null);
+  const callKey = brief && brief.analyzed ? brief.call.call_id : undefined;
+
+  useEffect(() => setOpen(null), [callKey]);
+
+  function jump(id: string) {
+    setOpen(id);
+    requestAnimationFrame(() => scrollToId(id, reduce));
+  }
+
+  if (isPending) return <BriefSkeleton />;
+  if (error || !brief) {
+    const notFound = error instanceof ApiError && error.status === 404;
+    return (
+      <div className="px-6 pt-24">
+        <StateCard
+          tone={notFound ? "neutral" : "error"}
+          title={notFound ? "We couldn't find that" : "Couldn't load this company"}
+          action={notFound ? <PillLink to="/">Search again</PillLink> : <Button onClick={() => refetch()}>Try again</Button>}
+        >
+          {notFound ? "Check the ticker, or pick a call from the company page." : error?.message}
+        </StateCard>
+      </div>
+    );
+  }
+  if (!brief.analyzed) return <PendingBrief brief={brief} onReady={() => refetch()} />;
+  return (
+    <div className={`transition-opacity duration-300 ${isPlaceholderData ? "opacity-60" : ""}`} aria-busy={isPlaceholderData}>
+      <LocalNav title={`${brief.company.name} · ${quarterLabel(brief.call.fiscal_quarter)}`} sections={SECTIONS} />
+      <Hero brief={brief} onCall={(id) => setParams({ call: id }, { replace: false })} />
+      <Notices brief={brief} />
+      <WhatMatters brief={brief} onJump={jump} />
+      <StartHere brief={brief} onJump={jump} />
+      <Questions brief={brief} open={open} setOpen={setOpen} />
+      <People brief={brief} />
+      <Topics brief={brief} />
+      <Numbers brief={brief} />
+      <Next brief={brief} />
+    </div>
+  );
+}

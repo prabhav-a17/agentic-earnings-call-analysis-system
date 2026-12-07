@@ -29,6 +29,9 @@ models:
   transcription: mock
   diarization: transcript_labels
   linguistic: local_rules
+  linguistic_model: qwen3.5:9b
+  ollama_base_url: http://127.0.0.1:11434
+  linguistic_timeout_seconds: 180
   llm: anthropic
   llm_model: claude-haiku-5-5
 paths:

@@ -10,29 +10,36 @@ import random
 import secrets
 import shutil
 import tempfile
+import threading
+import time as monotonic_time
+from queue import Empty, Queue
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pypdf import PdfReader
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from earnings_signal.config import load_config
 from earnings_signal.audio.processing import (extract_clip, inspect_wav, standardize_audio,
                                               waveform_peaks)
+from earnings_signal.api.callroom import build_callroom_report
 from earnings_signal.annotation_bundles import export_offline_bundle
 from earnings_signal.database import create_db_engine, create_schema, session_factory
 from earnings_signal.ingestion.transcripts import import_local_transcript, parse_transcript
-from earnings_signal.models import (AcousticFeature, AgentRun, AudioFile, AuditLog, Company, DataSource,
-                                    EarningsCall, EvidenceSpan, HumanReview, Signal,
-                                    Speaker, TranscriptSegment, ValidationResult)
+from earnings_signal.models import (AcousticFeature, AgentRun, AudioFile, AuditLog,
+                                    Company, DataSource, EarningsCall, EvidenceSpan, HumanReview,
+                                    Signal, Speaker, TranscriptSegment,
+                                    ValidationResult)
 from earnings_signal.models.ids import stable_id
 from earnings_signal.schemas import (CallSchema, CompanySchema, FixtureFile,
                                      TranscriptSegmentSchema)
 from earnings_signal.features.acoustic import extract_turn_features
+from earnings_signal.api.review_routes import router as review_router
+from earnings_signal.api.brief_routes import router as brief_router
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +54,8 @@ engine = create_db_engine(db_url)
 create_schema(engine)
 Sessions = session_factory(engine)
 app = FastAPI(title="Earnings Call Signal Review", version="0.1.0")
+app.include_router(brief_router)  # trader brief API at /api/brief
+app.include_router(review_router)  # Earnings Call Review Copilot at /review
 
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 MAX_TRANSCRIPT_BYTES = 25 * 1024 * 1024
@@ -60,6 +69,14 @@ class ReviewInput(BaseModel):
     reviewer: str = Field(min_length=1, max_length=255)
     decision: str
     notes: str | None = None
+
+
+class TickerResearchRequest(BaseModel):
+    ticker: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9.^_-]+$")
+    company_name: str | None = Field(default=None, max_length=255)
+    max_calls: int = Field(default=6, ge=1, le=20)
+    transcribe_all: bool = False
+    dry_run: bool = False
 
 
 class SpeakerIdentityReviewInput(BaseModel):
@@ -159,6 +176,199 @@ def voice_annotation_page():
 @app.get("/prepare", include_in_schema=False)
 def prepare_annotation_page():
     return FileResponse(ROOT / "src/earnings_signal/api/static/prepare.html")
+
+
+@app.get("/research", include_in_schema=False)
+def research_page():
+    return FileResponse(ROOT / "src/earnings_signal/api/static/research.html")
+
+
+@app.get("/callroom", include_in_schema=False)
+def callroom_page():
+    path = ROOT.parent / "callroom_sp500_validation.html"
+    if not path.is_file():
+        raise HTTPException(404, "Callroom page is not present in the project workspace")
+    return FileResponse(path)
+
+
+@app.get("/api/callroom/{call_id}")
+def callroom_call_report(call_id: str):
+    if not call_id or len(call_id) > 100 or not all(char.isalnum() or char in "-_" for char in call_id):
+        raise HTTPException(404, "call report not found")
+    with Sessions() as db:
+        try:
+            return build_callroom_report(db, call_id, ROOT, config.models.linguistic)
+        except LookupError as exc:
+            raise HTTPException(404, "call report not found") from exc
+
+
+def _run_ticker_research(run_id: str, request: TickerResearchRequest) -> None:
+    import subprocess
+    import sys
+    run_root = ROOT / "data/outputs/ticker_agent_runs"
+    run_root.mkdir(parents=True, exist_ok=True)
+    status_path = run_root / f"{run_id}.json"
+    status_path.write_text(json.dumps({"run_id": run_id, "status": "running",
+                                      "ticker": request.ticker.upper(),
+                                      "started_at": datetime.now(timezone.utc).isoformat()}, indent=2),
+                          encoding="utf-8")
+    command = [sys.executable, "scripts/run_ticker_agent.py", request.ticker.upper(),
+               "--max-calls", str(request.max_calls)]
+    if request.company_name:
+        command.extend(["--company-name", request.company_name])
+    if request.transcribe_all:
+        command.append("--transcribe-all")
+    if request.dry_run:
+        command.append("--dry-run")
+    try:
+        started = monotonic_time.monotonic()
+        started_wall = datetime.now(timezone.utc).timestamp()
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        output_queue: Queue = Queue()
+
+        def collect_output() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                output_queue.put(line.rstrip())
+            output_queue.put(None)
+
+        reader = threading.Thread(target=collect_output, daemon=True)
+        reader.start()
+        lines: list[str] = []
+        stream_closed = False
+        while process.poll() is None or not stream_closed or not output_queue.empty():
+            try:
+                line = output_queue.get(timeout=1.0)
+                if line is None:
+                    stream_closed = True
+                else:
+                    lines.append(line)
+                    lines = lines[-80:]
+            except Empty:
+                pass
+            status_path.write_text(json.dumps({
+                "run_id": run_id, "ticker": request.ticker.upper(), "status": "running",
+                "command": command, "elapsed_seconds": round(monotonic_time.monotonic() - started),
+                "latest_output": lines[-12:], "updated_at": datetime.now(timezone.utc).isoformat(),
+            }, indent=2), encoding="utf-8")
+        reader.join(timeout=1)
+        return_code = process.wait()
+        runner_manifests = sorted(
+            (path for path in (ROOT / "data/outputs").glob(
+                f"ticker_agent_{request.ticker.lower()}_*.json")
+             if path.stat().st_mtime >= started_wall - 2),
+            key=lambda path: path.stat().st_mtime, reverse=True,
+        )
+        runner_result = None
+        if runner_manifests:
+            try:
+                runner_result = json.loads(runner_manifests[0].read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                runner_result = None
+        run_status = "completed" if return_code == 0 else "failed"
+        if runner_result and runner_result.get("status") == "partially_completed":
+            run_status = "partially_completed"
+        payload = {"run_id": run_id, "ticker": request.ticker.upper(),
+                   "status": run_status,
+                   "return_code": return_code, "command": command,
+                   "elapsed_seconds": round(monotonic_time.monotonic() - started),
+                   "stdout": "\n".join(lines)[-12000:],
+                   "runner_manifest": str(runner_manifests[0]) if runner_manifests else None,
+                   "call_ids": runner_result.get("call_ids") if runner_result else None,
+                   "run_warnings": runner_result.get("warnings") if runner_result else None,
+                   "processing_results": runner_result.get("processing_results") if runner_result else None,
+                   "finished_at": datetime.now(timezone.utc).isoformat()}
+    except Exception as exc:
+        payload = {"run_id": run_id, "ticker": request.ticker.upper(), "status": "failed",
+                   "error": f"{type(exc).__name__}: {exc}",
+                   "finished_at": datetime.now(timezone.utc).isoformat()}
+    status_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+@app.post("/api/research")
+def start_ticker_research(request: TickerResearchRequest, background_tasks: BackgroundTasks):
+    run_root = ROOT / "data/outputs/ticker_agent_runs"
+    run_root.mkdir(parents=True, exist_ok=True)
+    for previous in run_root.glob("*.json"):
+        try:
+            state = json.loads(previous.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (state.get("ticker") == request.ticker.upper()
+                and state.get("status") in {"queued", "running"}):
+            raise HTTPException(409, f"A {request.ticker.upper()} research run is already active ({state.get('run_id')}).")
+    run_id = uuid4().hex[:12]
+    (run_root / f"{run_id}.json").write_text(json.dumps({
+        "run_id": run_id, "ticker": request.ticker.upper(), "status": "queued",
+        "queued_at": datetime.now(timezone.utc).isoformat()}, indent=2), encoding="utf-8")
+    background_tasks.add_task(_run_ticker_research, run_id, request)
+    return {"run_id": run_id, "status": "queued", "status_url": f"/api/research/{run_id}"}
+
+
+@app.get("/api/research/{run_id}")
+def ticker_research_status(run_id: str):
+    if not run_id.isalnum() or len(run_id) != 12:
+        raise HTTPException(404, "research run not found")
+    path = ROOT / "data/outputs/ticker_agent_runs" / f"{run_id}.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(404, "research run not found") from exc
+    q_and_a_reviews, contradictions, feature_comparisons = [], [], []
+    for call_id in state.get("call_ids") or []:
+        baseline_files = sorted((ROOT / "data/outputs").glob(
+            f"{call_id}_baselines_*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+        if baseline_files:
+            try:
+                baseline = json.loads(baseline_files[0].read_text(encoding="utf-8"))
+                feature_comparisons.extend(baseline.get("features") or [])
+            except (OSError, json.JSONDecodeError):
+                pass
+        candidates = sorted((ROOT / "data/processed").glob(
+            f"{call_id}_linguistic_assessments_*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+        if not candidates:
+            continue
+        artifact = None
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if artifact is None or parsed.get("assessments"):
+                artifact = parsed
+            if parsed.get("assessments"):
+                break
+        if artifact is None:
+            continue
+        contradictions.extend(artifact.get("potential_inconsistencies") or [])
+        with Sessions() as db:
+            for assessment in artifact.get("assessments") or []:
+                question = db.get(TranscriptSegment, assessment.get("question_id"))
+                answer = db.get(TranscriptSegment, assessment.get("answer_id"))
+                if question is None or answer is None:
+                    continue
+                q_and_a_reviews.append({
+                    "call_id": call_id, "method": artifact.get("method"),
+                    "question": question.text, "answer": answer.text,
+                    "speaker": answer.speaker_name,
+                    "answer_start": answer.start_time,
+                    "answer_end": answer.end_time,
+                    "audio_url": (f"/api/calls/{call_id}/segments/{answer.id}/review-audio"
+                                  if answer.start_time is not None and answer.end_time is not None else None),
+                    "directness_score": assessment.get("directness_score"),
+                    "evasion_score": assessment.get("evasion_score"),
+                    "hedging_score": assessment.get("hedging_score"),
+                    "topic_avoidance_score": assessment.get("topic_avoidance_score"),
+                    "answered_directly": assessment.get("answered_directly"),
+                    "reasoning_summary": assessment.get("reasoning_summary"),
+                    "confidence": assessment.get("confidence"),
+                    "evidence_spans": assessment.get("evidence_spans") or [],
+                })
+    state["q_and_a_reviews"] = q_and_a_reviews
+    state["potential_inconsistencies"] = contradictions
+    state["feature_comparisons"] = feature_comparisons
+    return state
 
 
 def _annotation_batch(batch_id: str) -> tuple[Path, dict]:
@@ -679,15 +889,32 @@ def list_call_speakers(call_id: str):
 
 
 @app.get("/api/calls/{call_id}/segments/{segment_id}/review-audio")
-def get_speaker_review_audio(call_id: str, segment_id: str):
+def get_speaker_review_audio(call_id: str, segment_id: str, feature_window: bool = False):
     with Sessions() as db:
         segment = db.get(TranscriptSegment, segment_id)
         if segment is None or segment.call_id != call_id:
             raise HTTPException(404, "transcript segment not found")
-        if segment.start_time is None or segment.end_time is None or segment.end_time <= segment.start_time:
+        aligned = db.scalars(select(AcousticFeature).where(
+            AcousticFeature.call_id == call_id,
+            AcousticFeature.segment_id == segment_id,
+            AcousticFeature.quality_flag.in_({"text_audio_aligned", "human_alignment_reviewed"}),
+            AcousticFeature.start_time.is_not(None),
+            AcousticFeature.end_time.is_not(None),
+        ).limit(1)).first()
+        start_time = segment.start_time if segment.start_time is not None else (aligned.start_time if aligned else None)
+        end_time = segment.end_time if segment.end_time is not None else (aligned.end_time if aligned else None)
+        if feature_window:
+            if aligned is None:
+                raise HTTPException(422, "No aligned feature window for this answer")
+            start_time, end_time = aligned.start_time, aligned.end_time
+        if start_time is None or end_time is None or end_time <= start_time:
             raise HTTPException(422, "segment has no valid audio timestamps")
         audio_rows = db.scalars(select(AudioFile).where(AudioFile.call_id == call_id)
                                 .order_by(AudioFile.created_at.desc())).all()
+        if feature_window:
+            audio_rows = [row for row in audio_rows if row.id == aligned.audio_file_id]
+        elif aligned is not None:
+            audio_rows.sort(key=lambda row: row.id != aligned.audio_file_id)
         audio_path = next((Path((row.quality_metrics or {}).get("standardized_path", ""))
                            for row in audio_rows
                            if (row.quality_metrics or {}).get("standardized_path") and
@@ -695,8 +922,8 @@ def get_speaker_review_audio(call_id: str, segment_id: str):
         audio_duration = next((row.duration_seconds for row in audio_rows if row.duration_seconds), None)
     if audio_path is None:
         raise HTTPException(404, "standardized local audio is unavailable")
-    start_time = float(segment.start_time)
-    end_time = min(float(segment.end_time), start_time + 180.0)
+    start_time = float(start_time)
+    end_time = min(float(end_time), start_time + 180.0)
     if audio_duration is None or end_time > audio_duration:
         raise HTTPException(422, "segment timestamps exceed the registered audio duration")
     temp_dir = Path(tempfile.mkdtemp(prefix="earnings-speaker-review-"))
